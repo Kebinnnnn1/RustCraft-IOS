@@ -1,0 +1,772 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -6099,6 +6099,16 @@
+ ]
+ 
+ [[package]]
++name = "rustcraft-ios"
++version = "0.1.0"
++dependencies = [
++ "horizon-core",
++ "horizon-game",
++ "horizon-protocol",
++ "horizon-world",
++]
++
++[[package]]
+ name = "rusticata-macros"
+ version = "4.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,7 @@
+ [workspace]
+ exclude = ["crates/horizon-telemetry-server", "launcher", "crates/horizon-mod-registry", "third_party/wgpu-hal", "third_party/naga", "third_party/libmimalloc-sys", "tools/fixtures/paper-trace-mod"]
+ members = [
++    "crates/rustcraft-ios",
+     "crates/horizon-guest-stack",
+     "crates/horizon-mod-vocab",
+     "crates/horizon-game-discovery",
+--- a/crates/horizon-client-input/Cargo.toml
++++ b/crates/horizon-client-input/Cargo.toml
+@@ -15,7 +15,7 @@
+ winit = "0.30.13"
+ log = "0.4"
+ png = "0.18"
+-[target.'cfg(not(target_os = "android"))'.dependencies]
++[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+ arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
+ 
+ [dev-dependencies]
+--- a/crates/horizon-client-input/src/clipboard.rs
++++ b/crates/horizon-client-input/src/clipboard.rs
+@@ -4,7 +4,7 @@
+ //! `ChatFormatting.stripFormatting`.
+ 
+ use std::cell::RefCell;
+-#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
+ use std::cell::RefMut;
+ use winit::keyboard::{Key, KeyCode, PhysicalKey};
+ 
+@@ -130,7 +130,7 @@
+ /// It reads and writes through `&self`, as a mod's `ClientHost` reaches it.
+ #[derive(Default)]
+ pub struct SystemClipboard {
+-    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+     system: RefCell<Option<arboard::Clipboard>>,
+     /// The text Horizon last copied (`horizon-ctl status`).
+     copied: RefCell<Option<String>>,
+@@ -142,7 +142,7 @@
+         self.copied.borrow().clone()
+     }
+     /// The system clipboard, connected on first use.
+-    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+     fn system(&self) -> RefMut<'_, Option<arboard::Clipboard>> {
+         let mut system = self.system.borrow_mut();
+         if system.is_none() {
+@@ -152,9 +152,9 @@
+     }
+     /// `KeyboardHandler.getClipboard`: empty when there is no text.
+     pub fn text(&self) -> String {
+-        #[cfg(target_os = "android")]
++        #[cfg(any(target_os = "android", target_os = "ios"))]
+         return self.copied().unwrap_or_default();
+-        #[cfg(not(target_os = "android"))]
++        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+         {
+             let mut system = self.system();
+             let Some(board) = system.as_mut() else {
+@@ -177,7 +177,7 @@
+             return;
+         }
+         *self.copied.borrow_mut() = Some(text.to_owned());
+-        #[cfg(not(target_os = "android"))]
++        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+         {
+             let mut system = self.system();
+             if let Some(board) = system.as_mut()
+@@ -198,7 +198,7 @@
+     }
+ }
+ 
+-#[cfg(all(test, target_os = "android"))]
++#[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+ mod android_tests {
+     use super::{Clipboard, SystemClipboard};
+ 
+--- a/crates/horizon-client-lib/Cargo.toml
++++ b/crates/horizon-client-lib/Cargo.toml
+@@ -129,7 +129,7 @@
+ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSScreen"] }
+ objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+ 
+-[target.'cfg(not(target_os = "macos"))'.dependencies]
++[target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
+ # OpenGL (WGL on Windows, EGL on Linux), the last fallback, for GPUs with no Vulkan or
+ # DirectX 12 driver (`graphicsApi`, graphics.rs).
+ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+--- a/crates/horizon-client-render/Cargo.toml
++++ b/crates/horizon-client-render/Cargo.toml
+@@ -73,7 +73,7 @@
+ [target.'cfg(windows)'.dependencies]
+ wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
+ 
+-[target.'cfg(not(target_os = "macos"))'.dependencies]
++[target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
+ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+ 
+ [features]
+--- a/crates/horizon-client-render/src/gfx.rs
++++ b/crates/horizon-client-render/src/gfx.rs
+@@ -591,7 +591,7 @@
+     match adapter.get_info().backend {
+         _ if !multi_draw => 0,
+         wgpu::Backend::Dx12 => u32::MAX,
+-        #[cfg(not(target_os = "macos"))]
++        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+         wgpu::Backend::Vulkan => horizon_hdr::vulkan_multi_draw_limit(adapter).unwrap_or(0),
+         _ => 0,
+     }
+@@ -16374,6 +16374,7 @@
+                 backend_order(api, "windows", "aarch64", true),
+                 [Backends::default()]
+             );
++            assert_eq!(order(api, "ios", "aarch64"), [Backends::METAL]);
+             assert_eq!(order(api, "macos", "aarch64"), [Backends::default()]);
+         }
+     }
+--- a/crates/horizon-client-render/src/gfx/device.rs
++++ b/crates/horizon-client-render/src/gfx/device.rs
+@@ -92,6 +92,9 @@
+     wgpu_backend: bool,
+ ) -> Vec<wgpu::Backends> {
+     use wgpu::Backends;
++    if os == "ios" {
++        return vec![Backends::METAL];
++    }
+     if os == "macos" || wgpu_backend {
+         return vec![Backends::default()];
+     }
+@@ -112,6 +115,7 @@
+         wgpu::Backends::VULKAN => "Vulkan",
+         wgpu::Backends::DX12 => "DirectX 12",
+         wgpu::Backends::GL => "OpenGL",
++        wgpu::Backends::METAL => "Metal",
+         _ => "graphics",
+     }
+ }
+@@ -758,9 +762,9 @@
+ const NO_GPU_DRIVER: &str = "No graphics driver with Vulkan, DirectX 12 or OpenGL found: Horizon needs \
+      a GPU driver with one of them. Install the latest driver for your NVIDIA, AMD or Intel GPU and \
+      start the game again";
+-#[cfg(target_os = "macos")]
++#[cfg(any(target_os = "macos", target_os = "ios"))]
+ const NO_GPU_DRIVER: &str = "No Metal graphics device found";
+-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
++#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
+ const NO_GPU_DRIVER: &str = "No Vulkan or OpenGL graphics driver found: Horizon needs the Vulkan loader \
+      (libvulkan.so.1) and a Vulkan driver for your GPU (Mesa's, or NVIDIA's), or OpenGL through EGL";
+ 
+--- a/crates/horizon-client-render/src/gfx/surface_setup.rs
++++ b/crates/horizon-client-render/src/gfx/surface_setup.rs
+@@ -265,12 +265,12 @@
+         experimental_features: mesh_shader::experimental(features),
+         ..Default::default()
+     };
+-    #[cfg(not(target_os = "macos"))]
++    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+     let opened = match info.backend {
+         wgpu::Backend::Vulkan => horizon_hdr::open_vulkan_device(adapter, &desc),
+         _ => None,
+     };
+-    #[cfg(target_os = "macos")]
++    #[cfg(any(target_os = "macos", target_os = "ios"))]
+     let opened = None;
+     let opened = match opened {
+         Some(opened) => opened,
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -123,7 +123,7 @@
+ [target.'cfg(target_os = "android")'.dependencies]
+ winit = { version = "0.30.13", features = ["android-native-activity"] }
+ 
+-[target.'cfg(not(target_os = "macos"))'.dependencies]
++[target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
+ # OpenGL (WGL on Windows, EGL on Linux), the last fallback, for GPUs with no Vulkan or
+ # DirectX 12 driver (`graphicsApi`, graphics.rs).
+ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+--- a/crates/horizon-hdr/Cargo.toml
++++ b/crates/horizon-hdr/Cargo.toml
+@@ -6,10 +6,13 @@
+ rust-version.workspace = true
+ description = "HDR metadata for the swapchain: the Vulkan calls the crates that forbid unsafe code can't make"
+ 
+-[dependencies]
++[target.'cfg(target_os = "ios")'.dependencies]
++wgpu = { version = "30.0.1", default-features = false, features = ["metal", "std"] }
++
++[target.'cfg(not(target_os = "ios"))'.dependencies]
+ wgpu = { version = "30.0.1", default-features = false, features = ["vulkan"] }
+ 
+-[target.'cfg(not(target_os = "macos"))'.dependencies]
++[target.'cfg(not(any(target_os = "macos", target_os = "ios")))'.dependencies]
+ # The version wgpu-hal already uses.
+ ash = { version = "0.38", default-features = false }
+ 
+--- a/crates/horizon-hdr/src/lib.rs
++++ b/crates/horizon-hdr/src/lib.rs
+@@ -9,7 +9,7 @@
+ /// Opens a Vulkan device with `VK_EXT_hdr_metadata` too, when the GPU offers
+ /// it, so [`set_metadata`] can tell the compositor the real peak brightness.
+ /// `None` leaves opening to wgpu.
+-#[cfg(not(target_os = "macos"))]
++#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+ pub fn open_vulkan_device(
+     adapter: &wgpu::Adapter,
+     desc: &wgpu::DeviceDescriptor<'_>,
+@@ -51,7 +51,7 @@
+ /// command: `maxDrawIndirectCount` with the `multiDrawIndirect` feature, 0 without it. Past that,
+ /// or without it, wgpu-hal issues one `vkCmdDrawIndexedIndirect` per draw
+ /// (`third_party/wgpu-hal/src/vulkan/command.rs`), and wgpu reports neither. `None` off Vulkan.
+-#[cfg(not(target_os = "macos"))]
++#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+ pub fn vulkan_multi_draw_limit(adapter: &wgpu::Adapter) -> Option<u32> {
+     use wgpu::hal::api::Vulkan;
+     // Safety: only read from here; dropped before wgpu takes the adapter back.
+@@ -80,7 +80,7 @@
+ /// content is BT.709, peaks at `peak` nits and is no darker than `black`. Needs a
+ /// device from `open_vulkan_device` and a configured surface; does nothing otherwise.
+ pub fn set_metadata(device: &wgpu::Device, surface: &wgpu::Surface<'_>, peak: f32, black: f32) {
+-    #[cfg(not(target_os = "macos"))]
++    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+     {
+         use wgpu::hal::api::Vulkan;
+         // Safety: read-only access to handles wgpu keeps alive while these guards live.
+@@ -107,11 +107,11 @@
+         // Safety: a live swapchain of this device, one metadata entry for it.
+         unsafe { loader.set_hdr_metadata(&[swapchain], &[metadata(peak, black)]) };
+     }
+-    #[cfg(target_os = "macos")]
++    #[cfg(any(target_os = "macos", target_os = "ios"))]
+     let _ = (device, surface, peak, black);
+ }
+ 
+-#[cfg(not(target_os = "macos"))]
++#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+ fn metadata(peak: f32, black: f32) -> ash::vk::HdrMetadataEXT<'static> {
+     let xy = |x, y| ash::vk::XYColorEXT { x, y };
+     ash::vk::HdrMetadataEXT::default()
+@@ -147,7 +147,7 @@
+     })
+ }
+ 
+-#[cfg(all(test, not(target_os = "macos")))]
++#[cfg(all(test, not(any(target_os = "macos", target_os = "ios"))))]
+ mod tests {
+     #[test]
+     fn the_frame_average_is_sent_as_unknown() {
+--- a/crates/horizon-threads/Cargo.toml
++++ b/crates/horizon-threads/Cargo.toml
+@@ -8,6 +8,8 @@
+ 
+ [dependencies]
+ horizon-guest-stack = { path = "../horizon-guest-stack" }
++
++[target.'cfg(not(target_os = "ios"))'.dependencies]
+ mimalloc = { version = "0.1.52", default-features = false }
+ libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
+ 
+--- a/crates/horizon-threads/src/alloc_count.rs
++++ b/crates/horizon-threads/src/alloc_count.rs
+@@ -1,4 +1,8 @@
+ //! Per-thread allocation counts (feature `alloc-count`); each thread writes only its own slot, so counting needs no atomic read-modify-write.
++#[cfg(not(target_os = "ios"))]
++use mimalloc::MiMalloc as BackingHeap;
++#[cfg(target_os = "ios")]
++use std::alloc::System as BackingHeap;
+ use std::{
+     alloc::{GlobalAlloc, Layout},
+     cell::Cell,
+@@ -138,7 +142,7 @@
+     #[inline]
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         // SAFETY: the caller's contract.
+-        let block = unsafe { mimalloc::MiMalloc.alloc(layout) };
++        let block = unsafe { BackingHeap.alloc(layout) };
+         if !block.is_null() {
+             on_alloc(layout.size());
+         }
+@@ -147,7 +151,7 @@
+     #[inline]
+     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+         // SAFETY: the caller's contract.
+-        let block = unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) };
++        let block = unsafe { BackingHeap.alloc_zeroed(layout) };
+         if !block.is_null() {
+             on_alloc(layout.size());
+         }
+@@ -157,12 +161,12 @@
+     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+         on_free(layout.size());
+         // SAFETY: the caller's contract.
+-        unsafe { mimalloc::MiMalloc.dealloc(block, layout) }
++        unsafe { BackingHeap.dealloc(block, layout) }
+     }
+     #[inline]
+     unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+         // SAFETY: the caller's contract.
+-        let moved = unsafe { mimalloc::MiMalloc.realloc(block, layout, new_size) };
++        let moved = unsafe { BackingHeap.realloc(block, layout, new_size) };
+         if !moved.is_null() {
+             on_free(layout.size());
+             on_alloc(new_size);
+--- a/crates/horizon-threads/src/allocation_count.rs
++++ b/crates/horizon-threads/src/allocation_count.rs
+@@ -1,4 +1,8 @@
+ //! Thread-local allocation counts for tests of allocation-free paths.
++#[cfg(not(target_os = "ios"))]
++use mimalloc::MiMalloc as BackingHeap;
++#[cfg(target_os = "ios")]
++use std::alloc::System as BackingHeap;
+ use std::alloc::{GlobalAlloc, Layout};
+ use std::cell::Cell;
+ 
+@@ -23,21 +27,21 @@
+ unsafe impl GlobalAlloc for Allocator {
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         record();
+-        unsafe { mimalloc::MiMalloc.alloc(layout) }
++        unsafe { BackingHeap.alloc(layout) }
+     }
+ 
+     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+         record();
+-        unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) }
++        unsafe { BackingHeap.alloc_zeroed(layout) }
+     }
+ 
+     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+-        unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) }
++        unsafe { BackingHeap.dealloc(ptr, layout) }
+     }
+ 
+     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+         record();
+-        unsafe { mimalloc::MiMalloc.realloc(ptr, layout, size) }
++        unsafe { BackingHeap.realloc(ptr, layout, size) }
+     }
+ }
+ 
+--- a/crates/horizon-threads/src/allocator_stats.rs
++++ b/crates/horizon-threads/src/allocator_stats.rs
+@@ -35,6 +35,10 @@
+     Some(total)
+ }
+ 
++#[cfg(target_os = "ios")]
++fn stats_json() -> Option<String> { None }
++
++#[cfg(not(target_os = "ios"))]
+ fn stats_json() -> Option<String> {
+     // SAFETY: a null buffer asks mimalloc for one of its own, freed below with its `mi_free`.
+     let raw = unsafe { libmimalloc_sys::mi_stats_get_json(0, std::ptr::null_mut()) };
+--- a/crates/horizon-threads/src/capped.rs
++++ b/crates/horizon-threads/src/capped.rs
+@@ -11,6 +11,10 @@
+ //! per-thread heaps and rounding sit on top, so the process stays a little
+ //! above the ceiling; a ceiling far below what the game needs ends it with a
+ //! message instead of paging, which is what `-Xmx` does too.
++#[cfg(not(target_os = "ios"))]
++use mimalloc::MiMalloc as BackingHeap;
++#[cfg(target_os = "ios")]
++use std::alloc::System as BackingHeap;
+ use std::alloc::{GlobalAlloc, Layout};
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ 
+@@ -107,9 +111,9 @@
+ }
+ 
+ /// The game's allocator, over mimalloc (`#[global_allocator]` in `horizon-client`'s library).
+-pub type Allocator = Capped<mimalloc::MiMalloc>;
++pub type Allocator = Capped<BackingHeap>;
+ /// A const instance, so the game can name it in a `static`.
+-pub const ALLOCATOR: Allocator = Capped(mimalloc::MiMalloc);
++pub const ALLOCATOR: Allocator = Capped(BackingHeap);
+ 
+ // SAFETY: every method forwards to the wrapped allocator with the same layout
+ // and pointer, and only decides whether to pass the request on at all.
+--- a/crates/horizon-threads/src/heap_census.rs
++++ b/crates/horizon-threads/src/heap_census.rs
+@@ -10,6 +10,10 @@
+ //! Each block costs a header of 16 bytes (its alignment when larger) and an
+ //! atomic add: heaptrack's interpreter needed more than 7 GB for the game
+ //! (18 GB with line tables), this needs nothing beside it.
++#[cfg(not(target_os = "ios"))]
++use mimalloc::MiMalloc as BackingHeap;
++#[cfg(target_os = "ios")]
++use std::alloc::System as BackingHeap;
+ use std::{
+     alloc::{GlobalAlloc, Layout},
+     cell::Cell,
+@@ -184,7 +188,7 @@
+ }
+ 
+ #[cfg(not(miri))]
+-use mimalloc::MiMalloc as BackingAlloc;
++use BackingHeap as BackingAlloc;
+ #[cfg(miri)]
+ use std::alloc::System as BackingAlloc;
+ 
+--- a/crates/horizon-threads/src/lib.rs
++++ b/crates/horizon-threads/src/lib.rs
+@@ -878,7 +878,10 @@
+ #[cfg(all(target_os = "linux", not(feature = "test-allocation-count")))]
+ pub type Allocator = heap_sample::SamplingAllocator;
+ #[cfg(all(not(target_os = "linux"), not(feature = "test-allocation-count")))]
++#[cfg(not(target_os = "ios"))]
+ pub type Allocator = mimalloc::MiMalloc;
++#[cfg(all(target_os = "ios", not(feature = "test-allocation-count")))]
++pub type Allocator = std::alloc::System;
+ /// The game's mimalloc allocator.
+ #[cfg(not(feature = "test-allocation-count"))]
+ pub const ALLOCATOR: Allocator = Allocator {};
+@@ -912,9 +915,11 @@
+ 
+ /// `mi_option_purge_delay` in mimalloc.h (index 15 in v2 and v3); the bindings
+ /// don't name it.
++#[cfg(not(target_os = "ios"))]
+ const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+ /// `mi_option_page_commit_on_demand` in mimalloc.h (index 40 in v3): commit a page's memory as its
+ /// blocks are touched instead of all of it when the page is made.
++#[cfg(not(target_os = "ios"))]
+ const PAGE_COMMIT_ON_DEMAND: libmimalloc_sys::mi_option_t = 40;
+ /// `mi_option_allow_thp` in mimalloc.h (index 43 in v3); unnamed in the bindings too.
+ #[cfg(target_os = "linux")]
+@@ -939,6 +944,7 @@
+ /// give them too), and a 2 MiB huge page stays resident whole while one
+ /// 64 KiB mimalloc page in it is used: in a world at render distance 12 the
+ /// game held 200 MiB more that way, at the same load time and frame rate.
++#[cfg(not(target_os = "ios"))]
+ pub fn configure_allocator() {
+     // SAFETY: sets integer options, which mimalloc reads at each purge and each new page.
+     unsafe {
+@@ -957,6 +963,7 @@
+ 
+ /// The bytes the allocator has committed now and at its peak (mimalloc's
+ /// process info), for `horizon-ctl memory`.
++#[cfg(not(target_os = "ios"))]
+ pub fn allocator_commit() -> (usize, usize) {
+     let mut info = [0usize; 8];
+     let [
+@@ -985,6 +992,13 @@
+     (info[5], info[6])
+ }
+ 
++#[cfg(target_os = "ios")]
++pub fn configure_allocator() {}
++
++/// Commit counters are not available with the system allocator.
++#[cfg(target_os = "ios")]
++pub fn allocator_commit() -> (usize, usize) { (0, 0) }
++
+ /// Bumped by [`release_everywhere`]: each pool thread compares it with the
+ /// value it saw last ([`release_asked`]).
+ /// The names of the threads that called [`release_free_memory`], for tests.
+@@ -1172,6 +1186,7 @@
+         .unwrap_or_else(|e| e.into_inner())
+         .push(std::thread::current().name().unwrap_or_default().to_owned());
+     // SAFETY: frees only pages no allocation uses (this thread's heap, shared arenas).
++    #[cfg(not(target_os = "ios"))]
+     unsafe {
+         libmimalloc_sys::mi_collect(true);
+     }
+--- a/crates/horizon-client-input/src/keybinds.rs
++++ b/crates/horizon-client-input/src/keybinds.rs
+@@ -326,7 +326,7 @@
+ /// A key event: what the layout writes on its key, without modifiers, names
+ /// that key from now on (`key_display::learn_layout`), so an AZERTY player's
+ /// Q key shows A.
+-#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "ios")))]
+ pub fn learn_layout(event: &winit::event::KeyEvent) {
+     use winit::keyboard::{Key, PhysicalKey};
+     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+@@ -344,8 +344,8 @@
+     }
+ }
+ 
+-// Android does not expose winit's unmodified key extension.
+-#[cfg(target_os = "android")]
++// Android and iOS do not expose winit's unmodified key extension.
++#[cfg(any(target_os = "android", target_os = "ios"))]
+ pub fn learn_layout(_event: &winit::event::KeyEvent) {}
+ 
+ /// Vanilla's name for the key the layout produced (`InputEvent.Key.getKeycode`):
+@@ -392,13 +392,13 @@
+             NativeKeyCode::MacOS(c) | NativeKeyCode::Windows(c) => c.into(),
+             NativeKeyCode::Unidentified => 0,
+         },
+-        #[cfg(not(target_os = "android"))]
++        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+         PhysicalKey::Code(_) => {
+             use winit::platform::scancode::PhysicalKeyExtScancode;
+             physical.to_scancode().unwrap_or(0)
+         }
+-        // Android does not expose winit's platform scancode extension.
+-        #[cfg(target_os = "android")]
++        // Android and iOS do not expose winit's platform scancode extension.
++        #[cfg(any(target_os = "android", target_os = "ios"))]
+         PhysicalKey::Code(_) => 0,
+     }
+ }
+@@ -838,7 +838,7 @@
+             raw_key_code(PhysicalKey::Unidentified(NativeKeyCode::Android(0x2a))),
+             0x2a
+         );
+-        #[cfg(target_os = "android")]
++        #[cfg(any(target_os = "android", target_os = "ios"))]
+         assert_eq!(raw_key_code(w), 0);
+     }
+ }
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -593,6 +593,131 @@
+             self.options.offscreen,
+             Instant::now(),
+         ));
++    }
++}
++
++#[cfg(target_os = "ios")]
++impl Game<'_> {
++    fn ios_events(&mut self, event_loop: &ActiveEventLoop) {
++        use crate::ios_input::{Event, drain};
++        use winit::event::{ElementState, MouseButton};
++        use winit::keyboard::KeyCode;
++        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
++        let Some(window) = self.window.as_ref() else {
++            return;
++        };
++        let Ok(handle) = window.window_handle() else {
++            return;
++        };
++        let RawWindowHandle::UiKit(ui) = handle.as_raw() else {
++            return;
++        };
++        let id = window.id();
++        let size = window.inner_size();
++        let device_id = DeviceId::dummy();
++        let playing = self.title.is_none() && self.screen == Screen::Playing && self.captured;
++        let mouse = |game: &mut Self, button, down: bool| {
++            game.window_event(
++                event_loop,
++                id,
++                WindowEvent::MouseInput {
++                    device_id,
++                    button,
++                    state: if down {
++                        ElementState::Pressed
++                    } else {
++                        ElementState::Released
++                    },
++                },
++            );
++        };
++        let keys = [
++            (1, KeyCode::KeyW),
++            (2, KeyCode::KeyS),
++            (4, KeyCode::KeyA),
++            (8, KeyCode::KeyD),
++            (16, KeyCode::Space),
++            (128, KeyCode::ShiftLeft),
++            (256, KeyCode::ControlLeft),
++            (512, KeyCode::Escape),
++            (1024, KeyCode::KeyE),
++        ];
++        for event in drain(ui.ui_view.as_ptr(), playing) {
++            match event {
++                Event::Look(x, y) => self.device_event(
++                    event_loop,
++                    device_id,
++                    DeviceEvent::MouseMotion { delta: (x, y) },
++                ),
++                Event::Use if self.captured => {
++                    mouse(self, MouseButton::Right, true);
++                    mouse(self, MouseButton::Right, false);
++                }
++                Event::Use => {}
++                Event::Wheel(lines) => self.window_event(
++                    event_loop,
++                    id,
++                    WindowEvent::MouseWheel {
++                        device_id,
++                        delta: winit::event::MouseScrollDelta::LineDelta(0.0, f32::from(lines)),
++                        phase: winit::event::TouchPhase::Moved,
++                    },
++                ),
++                Event::Pointer(x, y, down) => {
++                    self.window_event(
++                        event_loop,
++                        id,
++                        WindowEvent::CursorMoved {
++                            device_id,
++                            position: winit::dpi::PhysicalPosition::new(
++                                x * f64::from(size.width),
++                                y * f64::from(size.height),
++                            ),
++                        },
++                    );
++                    if self.physical_buttons.contains(&MouseButton::Left) != down {
++                        mouse(self, MouseButton::Left, down);
++                    }
++                }
++                Event::Buttons(..) | Event::Reset => {
++                    let (old, next) = match event {
++                        Event::Buttons(a, b) => (a, b),
++                        _ => {
++                            let mut held = if self.physical_buttons.contains(&MouseButton::Left) {
++                                32
++                            } else {
++                                0
++                            };
++                            for (bit, key) in keys {
++                                if self.physical_keys.contains(&key) {
++                                    held |= bit;
++                                }
++                            }
++                            (held, 0)
++                        }
++                    };
++                    if (old ^ next) & 32 != 0 {
++                        mouse(self, MouseButton::Left, next & 32 != 0);
++                    }
++                    for (bit, key) in keys {
++                        if (old ^ next) & bit == 0 {
++                            continue;
++                        }
++                        let down = next & bit != 0;
++                        if down {
++                            self.physical_keys.insert(key);
++                        } else {
++                            self.physical_keys.remove(&key);
++                        }
++                        self.with_user_input(true, |game| {
++                            if let Err(error) = game.mapped_key_event(key, down, false) {
++                                game.error = Some(error);
++                            }
++                        });
++                    }
++                }
++            }
++        }
+     }
+ }
+ 
+@@ -682,7 +807,7 @@
+                 PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
+                 PhysicalKey::Unidentified(_) => None,
+             };
+-            #[cfg(not(target_os = "android"))]
++            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+             let layout_key = {
+                 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+                 horizon_client::keybinds::layout_key_name(
+@@ -690,7 +815,7 @@
+                     &event.key_without_modifiers(),
+                 )
+             };
+-            #[cfg(target_os = "android")]
++            #[cfg(any(target_os = "android", target_os = "ios"))]
+             let layout_key =
+                 horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
+             let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
+@@ -752,6 +877,8 @@
+         }
+     }
+     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
++        #[cfg(target_os = "ios")]
++        self.ios_events(event_loop);
+         self.idle(event_loop);
+     }
+     /// The application is ending. On macOS, Quit (Cmd+Q) ends it through
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -16,6 +16,31 @@
+     pub fn launch(&self) -> &LaunchArguments {
+         &self.launch
+     }
++}
++
++/// Client-only, in-process launch. UIKit owns argv and the app's lifetime.
++#[cfg(target_os = "ios")]
++pub fn prepare_ios(
++    game_dir: &std::path::Path,
++    resources: &std::path::Path,
++    name: Option<&str>,
++    server: Option<&str>,
++) -> crate::Result<Startup> {
++    if !game_dir.is_absolute() || !resources.is_absolute() {
++        return Err("iOS game and resource paths must be absolute".into());
++    }
++    let mut args = vec![
++        "--resources".to_owned(),
++        resources.to_str().ok_or("invalid resource path")?.to_owned(),
++    ];
++    for (flag, value) in [("--name", name), ("--server", server)] {
++        if let Some(value) = value.filter(|s| !s.is_empty()) {
++            args.extend([flag.to_owned(), value.to_owned()]);
++        }
++    }
++    let launch = LaunchArguments::parse(args.into_iter(), game_dir, game_dir, None)?;
++    let options = game::Options::validate(launch.clone())?.ok_or("missing client options")?;
++    Ok(Startup { launch, options, _capture: None })
+ }
+ 
+ /// Holder mode runs first. The game's sole Options validation reads arguments/environment
+--- a/crates/horizon-game/src/lib.rs
++++ b/crates/horizon-game/src/lib.rs
+@@ -20,6 +20,19 @@
+ #![forbid(unsafe_code)]
+ 
+ mod look;
++
++#[cfg(target_os = "ios")]
++pub use horizon_client::entry::{Startup, prepare_ios};
++
++#[cfg(target_os = "ios")]
++pub use horizon_client::ios_input;
++
++/// Called once before UIKit starts. Guest entry retains its per-call stack checks.
++#[cfg(target_os = "ios")]
++pub fn run_ios(startup: Startup) {
++    give_menu_look();
++    horizon_mod_host::main_with(Vec::new(), &[], &[], startup);
++}
+ 
+ /// Identifies an executable as the game for launcher imports, without an API version or build id.
+ pub const GAME_IDENTITY: [u8; horizon_mod_package::game_identity::MARK.len()] =
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -7,6 +7,8 @@
+ pub use horizon_client_lib::*;
+ #[doc(hidden)]
+ pub mod entry;
++#[cfg(target_os = "ios")]
++pub mod ios_input;
+ 
+ // The game's allocator lives in the library, not the executable: the prebuilt game (arismoko/horizon#589) is this crate as a
+ // dylib, and the allocator must be the one its code and the mods' executable share. The Windows and macOS archives
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -326,7 +326,7 @@
+     /// it: a genuinely hidden `--offscreen` run, an agent's window no one has clicked yet, or a
+     /// scripted run, which plays the game while the person may be using the computer.
+     pub(super) fn internal_grab(&self) -> bool {
+-        (self.options.offscreen && !self.split_window)
++        cfg!(target_os = "ios") || (self.options.offscreen && !self.split_window)
+             || self.unclaimed_window
+             || self.scripted_run()
+     }

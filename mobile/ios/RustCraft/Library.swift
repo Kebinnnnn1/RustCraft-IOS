@@ -1,0 +1,352 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import ImageIO
+
+enum ContentKind: String, Codable, CaseIterable {
+    case world = "World", pack = "Resource pack", skin = "Skin"
+    var symbol: String {
+        switch self {
+        case .world: return "mountain.2.fill"
+        case .pack: return "shippingbox.fill"
+        case .skin: return "person.fill"
+        }
+    }
+}
+
+struct LocalItem: Identifiable, Codable {
+    let id: UUID
+    let kind: ContentKind
+    let name: String
+    let bytes: Int64
+    let chunks: Int
+    let date: Date
+    var folder: URL { Disk.root.appendingPathComponent(id.uuidString, isDirectory: true) }
+    var file: URL { folder.appendingPathComponent(kind == .skin ? "skin.png" : "content") }
+    var subtitle: String {
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return kind == .world ? "\(chunks.formatted()) chunks  ·  \(size)" : "\(kind.rawValue)  ·  \(size)"
+    }
+}
+
+struct SavedServer: Identifiable, Codable {
+    var id = UUID()
+    let name: String
+    let host: String
+    let port: UInt16
+}
+
+struct ImportFailure: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+enum Disk {
+    static let root = URL.applicationSupportDirectory.appendingPathComponent("RustCraft", isDirectory: true)
+    static let servers = root.appendingPathComponent("servers.json")
+    static let resources = root.appendingPathComponent("resources", isDirectory: true)
+    private static func prepared(_ folder: URL) -> Bool {
+        struct Manifest: Decodable {
+            let minecraft: String
+            let data_version: Int
+            let schema: Int
+        }
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("horizon-resources.json")),
+              let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
+              manifest.minecraft == "26.4", manifest.data_version == Int(rc_world_version()),
+              manifest.schema == 7 else { return false }
+        return ["assets", "data", "worldgen", "asset-index.json", "block-tags.json"].allSatisfy {
+            FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path)
+        }
+    }
+    static var hasClientResources: Bool { prepared(resources) }
+
+    static func installResources(_ folder: URL) throws {
+        let scoped = folder.startAccessingSecurityScopedResource()
+        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let staging = root.appendingPathComponent(".resources-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: staging) }
+        var problem: NSError?
+        var copied: Result<Void, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: folder, options: [], error: &problem) { source in
+            copied = Result {
+                guard prepared(source) else {
+                    throw ImportFailure("Choose the prepared 26.4 folder containing horizon-resources.json.")
+                }
+                try fm.copyItem(at: source, to: staging)
+            }
+        }
+        if let problem { throw problem }
+        guard let copied else { throw ImportFailure("Could not read the resource folder.") }
+        try copied.get()
+        var scanError: Error?
+        guard let files = fm.enumerator(at: staging, includingPropertiesForKeys: [.isSymbolicLinkKey],
+                                        errorHandler: { _, error in scanError = error; return false }) else {
+            throw ImportFailure("Could not inspect the copied resources.")
+        }
+        for case let url as URL in files {
+            if try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
+                throw ImportFailure("Linked resources are unsupported.")
+            }
+        }
+        if let scanError { throw scanError }
+        guard prepared(staging) else { throw ImportFailure("Incomplete resource folder.") }
+        if fm.fileExists(atPath: resources.path) {
+            _ = try fm.replaceItemAt(resources, withItemAt: staging)
+        } else {
+            try fm.moveItem(at: staging, to: resources)
+        }
+    }
+
+    // Publish a separate playable save only after copying every region. Never
+    // overwrite a world that Horizon may have already opened or modified.
+    static func installWorld(_ item: LocalItem) throws {
+        guard item.kind == .world else { throw ImportFailure("Select a world folder.") }
+        let fm = FileManager.default
+        let saves = root.appendingPathComponent("saves", isDirectory: true)
+        let destination = saves.appendingPathComponent(item.id.uuidString, isDirectory: true)
+        try fm.createDirectory(at: saves, withIntermediateDirectories: true)
+        guard !fm.fileExists(atPath: destination.path) else {
+            throw ImportFailure("This copy is already in Horizon’s singleplayer list.")
+        }
+        let staging = root.appendingPathComponent(".save-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: staging) }
+        try fm.copyItem(at: item.file, to: staging)
+        try fm.moveItem(at: staging, to: destination)
+    }
+
+    static func read() throws -> [LocalItem] {
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+            .compactMap { url -> LocalItem? in
+                guard UUID(uuidString: url.lastPathComponent) != nil else { return nil }
+                let metadata = url.appendingPathComponent("item.json")
+                guard let data = try? Data(contentsOf: metadata),
+                      let item = try? JSONDecoder().decode(LocalItem.self, from: data),
+                      url.lastPathComponent == item.id.uuidString else { return nil }
+                return item
+            }.sorted { $0.date > $1.date }
+    }
+
+    static func add(_ url: URL, kind: ContentKind) throws -> LocalItem {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var problem: NSError?
+        var result: Result<LocalItem, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &problem) { source in
+            result = Result { try copy(source, kind: kind) }
+        }
+        if let problem { throw problem }
+        guard let result else { throw ImportFailure("The selected file is unavailable.") }
+        return try result.get()
+    }
+
+    private static func copy(_ source: URL, kind: ContentKind) throws -> LocalItem {
+        let fm = FileManager.default
+        let id = UUID()
+        let staging = root.appendingPathComponent(".import-" + id.uuidString, isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { if fm.fileExists(atPath: staging.path) { try? fm.removeItem(at: staging) } }
+        let destination = staging.appendingPathComponent(kind == .skin ? "skin.png" : "content")
+        var size: Int64 = 0
+        var chunks = 0
+        func transfer(_ input: URL, _ output: URL, depth: Int) throws {
+            let info = try input.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey, .fileSizeKey])
+            guard depth < 64, info.isSymbolicLink != true else {
+                throw ImportFailure("Linked files and deeply nested folders are unsupported.")
+            }
+            if info.isDirectory == true {
+                try fm.createDirectory(at: output, withIntermediateDirectories: false)
+                for child in try fm.contentsOfDirectory(at: input, includingPropertiesForKeys: nil) {
+                    let name = child.lastPathComponent
+                    if name == "session.lock" || name == ".DS_Store" { continue }
+                    try transfer(child, output.appendingPathComponent(name), depth: depth + 1)
+                }
+            } else if info.isRegularFile == true {
+                try fm.copyItem(at: input, to: output)
+                size += Int64(info.fileSize ?? 0)
+                if kind == .world && output.pathExtension.lowercased() == "mca" &&
+                    output.deletingLastPathComponent().lastPathComponent == "region" {
+                    let count = output.path.withCString { rc_region_chunks($0) }
+                    guard count >= 0 else { throw ImportFailure("Unreadable region file \(input.lastPathComponent).") }
+                    chunks += Int(count)
+                }
+            } else { throw ImportFailure("This file type cannot be imported.") }
+        }
+        if kind == .skin {
+            let attributes = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard attributes.isRegularFile == true, (attributes.fileSize ?? .max) <= 2_097_152,
+                  let image = CGImageSourceCreateWithURL(source as CFURL, nil),
+                  CGImageSourceGetType(image) as String? == UTType.png.identifier,
+                  let props = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any],
+                  props[kCGImagePropertyPixelWidth] as? Int == 64,
+                  let height = props[kCGImagePropertyPixelHeight] as? Int, [32, 64].contains(height),
+                  CGImageSourceCreateImageAtIndex(image, 0, nil) != nil else {
+                throw ImportFailure("Choose a 64 × 64 or 64 × 32 PNG skin under 2 MB.")
+            }
+        } else {
+            let marker = kind == .world ? "level.dat" : "pack.mcmeta"
+            let file = source.appendingPathComponent(marker)
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, (values.fileSize ?? 0) > 0 else {
+                throw ImportFailure("Choose the folder containing \(marker).")
+            }
+        }
+        try transfer(source, destination, depth: 0)
+        let name = kind == .skin ? source.deletingPathExtension().lastPathComponent : source.lastPathComponent
+        let item = LocalItem(id: id, kind: kind, name: name, bytes: size, chunks: chunks, date: Date())
+        try JSONEncoder().encode(item).write(to: staging.appendingPathComponent("item.json"), options: .atomic)
+        try fm.moveItem(at: staging, to: item.folder)
+        return item
+    }
+}
+
+@MainActor
+final class LibraryStore: ObservableObject {
+    @Published var items: [LocalItem] = []
+    @Published var servers: [SavedServer] = []
+    @Published var busy = false
+    private var hasLoaded = false
+    @Published var problem: String?
+    @Published var selectedSkin = UserDefaults.standard.string(forKey: "skin") ?? "" {
+        didSet { UserDefaults.standard.set(selectedSkin, forKey: "skin") }
+    }
+    func load() {
+        guard !hasLoaded else { return }
+        do {
+            items = try Disk.read()
+            if FileManager.default.fileExists(atPath: Disk.servers.path) {
+                servers = try JSONDecoder().decode([SavedServer].self, from: Data(contentsOf: Disk.servers))
+            }
+            hasLoaded = true
+        } catch { problem = error.localizedDescription }
+    }
+    func save(_ list: [SavedServer]) {
+        do {
+            try JSONEncoder().encode(list).write(to: Disk.servers, options: .atomic)
+            servers = list
+        } catch { problem = error.localizedDescription }
+    }
+    func add(_ url: URL, kind: ContentKind) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let item = try await Task.detached(priority: .userInitiated) { try Disk.add(url, kind: kind) }.value
+            items.insert(item, at: 0)
+            if kind == .skin { selectedSkin = item.id.uuidString }
+        } catch { problem = error.localizedDescription }
+    }
+    func remove(_ item: LocalItem) {
+        do {
+            try FileManager.default.removeItem(at: item.folder)
+            items.removeAll { $0.id == item.id }
+            if selectedSkin == item.id.uuidString { selectedSkin = "" }
+        } catch { problem = error.localizedDescription }
+    }
+    func install(_ item: LocalItem) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await Task.detached(priority: .userInitiated) { try Disk.installWorld(item) }.value
+            problem = "Open Play → Singleplayer to find your world. Progress is saved separately from this import."
+        } catch { problem = error.localizedDescription }
+    }
+}
+
+struct FileList<Accessory: View, Rows: View>: View {
+    let title: String
+    let empty: Bool
+    let message: String
+    let icon: String
+    @ViewBuilder var accessory: () -> Accessory
+    @ViewBuilder var rows: () -> Rows
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title).font(.title3.bold())
+                Spacer()
+                accessory().font(.subheadline.bold())
+            }.padding(.horizontal, 18).frame(minHeight: 50)
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    if empty {
+                        HStack(spacing: 15) {
+                            Image(systemName: icon).font(.title).foregroundStyle(Color.ember)
+                            Text(message).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                        }.padding(18)
+                    } else { rows() }
+                }.padding(8)
+            }
+        }.glass(24).frame(maxWidth: 850)
+    }
+}
+
+struct FilesPage: View {
+    let worlds: Bool
+    @EnvironmentObject private var store: LibraryStore
+    @State private var kind: ContentKind = .world
+    @State private var picking = false
+    @State private var removing: LocalItem?
+    private var entries: [LocalItem] { store.items.filter { ($0.kind == .world) == worlds } }
+    private func pick(_ type: ContentKind) { kind = type; picking = true }
+
+    var body: some View {
+        FileList(title: worlds ? "Local worlds" : "Skins & resource packs", empty: entries.isEmpty,
+                 message: worlds ? "Import a copy of a PC world folder containing level.dat. The region inspector counts stored chunks without changing the original." : "Import a PNG skin or a resource pack folder containing pack.mcmeta.",
+                 icon: worlds ? "mountain.2" : "shippingbox") {
+            if store.busy { ProgressView() }
+            else if worlds {
+                Button { pick(.world) } label: { Label("Import world", systemImage: "folder.badge.plus") }.frame(minHeight: 44)
+            } else {
+                Menu {
+                    Button("PNG skin") { pick(.skin) }
+                    Button("Resource pack folder") { pick(.pack) }
+                } label: { Label("Import", systemImage: "plus").frame(minHeight: 44) }
+            }
+        } rows: {
+            ForEach(entries) { item in
+                HStack(spacing: 12) {
+                    if item.kind == .skin { Face(item: item).frame(width: 40, height: 40) }
+                    else { Image(systemName: item.kind.symbol).foregroundStyle(Color.ember).frame(width: 40) }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.name).bold().lineLimit(1)
+                        Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if item.kind == .world {
+                        Button("Add to game") { Task { await store.install(item) } }
+                            .disabled(store.busy).foregroundStyle(Color.ember).frame(minHeight: 44)
+                    } else if item.kind == .skin {
+                        Button(store.selectedSkin == item.id.uuidString ? "Selected" : "Use") {
+                            store.selectedSkin = item.id.uuidString
+                        }.foregroundStyle(Color.ember).frame(minHeight: 44)
+                    }
+                    Button { removing = item } label: {
+                        Image(systemName: "trash").frame(width: 44, height: 44)
+                    }.disabled(store.busy).accessibilityLabel("Remove \(item.name)")
+                }.padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
+            }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [kind == .skin ? .png : .folder]) { result in
+            switch result {
+            case .success(let url):
+                let selected = kind
+                Task { await store.add(url, kind: selected) }
+            case .failure(let error): store.problem = error.localizedDescription
+            }
+        }
+        .alert("Remove local copy?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+               presenting: removing) { item in
+            Button("Remove", role: .destructive) { store.remove(item) }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in Text("Delete \(item.name) from RustCraft on this device? The original file stays in Files.") }
+    }
+}

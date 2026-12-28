@@ -1,0 +1,291 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+@main
+@MainActor
+enum RustCraftApp {
+    static func main() {
+        let player = UserDefaults.standard.string(forKey: "player") ?? "Player"
+        if Disk.hasClientResources {
+            // winit calls UIApplicationMain. No SwiftUI App or second run loop.
+            _ = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, playing in
+                guard let view else { return }
+                MainActor.assumeIsolated {
+                    let parent = Unmanaged<UIView>.fromOpaque(view).takeUnretainedValue()
+                    ClientOverlay.shared.attach(parent, playing: playing)
+                }
+            }
+        }
+        UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil,
+                          NSStringFromClass(LauncherDelegate.self))
+    }
+}
+
+@MainActor
+private final class LauncherDelegate: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = UIHostingController(rootView: ClientRoot())
+        self.window = window
+        window.makeKeyAndVisible()
+        return true
+    }
+}
+
+@MainActor
+private final class ClientOverlay: ObservableObject {
+    static let shared = ClientOverlay()
+    @Published var playing = false
+    @Published var launcher = true
+    @Published var linked = false
+    private weak var host: UIHostingController<ClientRoot>?
+    func attach(_ view: UIView, playing: Bool) {
+        self.playing = playing
+        guard host?.view.superview !== view, let parent = view.window?.rootViewController else { return }
+        linked = true
+        let controller = UIHostingController(rootView: ClientRoot())
+        parent.addChild(controller)
+        controller.view.backgroundColor = .clear
+        controller.view.frame = view.bounds
+        controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(controller.view)
+        controller.didMove(toParent: parent)
+        host = controller
+    }
+}
+
+private struct ClientRoot: View {
+    @StateObject private var store = LibraryStore()
+    @ObservedObject private var client = ClientOverlay.shared
+    var body: some View {
+        Group {
+            if client.launcher {
+                Launcher().environmentObject(store).task { store.load() }
+            } else if client.playing {
+                Practice(live: true)
+            } else {
+                HorizonMenu {
+                    rc_client_input(3, 0, 0, 0)
+                    client.launcher = true
+                }
+            }
+        }
+        .preferredColorScheme(.dark).tint(.ember)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            rc_client_input(3, 0, 0, 0)
+        }
+    }
+}
+
+extension Color {
+    static let ember = Color(red: 1, green: 0.39, blue: 0.115)
+    static let ink = Color(red: 0.062, green: 0.064, blue: 0.105)
+}
+
+struct Glass: ViewModifier {
+    var radius: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduce
+    func body(content: Content) -> some View {
+        let border = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(reduce ? Color.ink : Color.ink.opacity(0.36), in: border)
+            .background(.ultraThinMaterial, in: border)
+            .overlay(border.stroke(LinearGradient(colors: [.white.opacity(0.32), .white.opacity(0.08)],
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
+                .allowsHitTesting(false))
+            .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+    }
+}
+
+extension View {
+    func glass(_ radius: CGFloat = 22) -> some View { modifier(Glass(radius: radius)) }
+}
+
+struct Brand: View {
+    var body: some View {
+        Canvas { context, size in
+            let k = size.width / 1024
+            func face(_ points: [(CGFloat, CGFloat)], _ tint: Color) {
+                var path = Path()
+                path.addLines(points.map { CGPoint(x: $0.0 * k, y: $0.1 * k) })
+                path.closeSubpath()
+                context.fill(path, with: .color(tint))
+            }
+            face([(512,123),(880,330),(512,535),(144,330)], Color(red: 1, green: 0.68, blue: 0.32))
+            face([(144,398),(481,587),(481,918),(144,727)], .ember)
+            face([(880,398),(543,587),(543,918),(880,727)], Color(red: 0.84, green: 0.23, blue: 0.07))
+            face([(512,255),(646,330),(512,406),(378,330)], .ink)
+        }.aspectRatio(1, contentMode: .fit)
+    }
+}
+
+struct SceneArt: View {
+    var body: some View {
+        GeometryReader { proxy in
+            Image("Sunset").resizable().scaledToFill()
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .clipped()
+                .overlay(LinearGradient(colors: [.black.opacity(0.16), .clear, .black.opacity(0.25)],
+                                        startPoint: .top, endPoint: .bottom))
+        }
+        .ignoresSafeArea().accessibilityHidden(true)
+    }
+}
+
+enum Page: String, CaseIterable {
+    case home = "Home", worlds = "Worlds", servers = "Servers", library = "Library"
+    var icon: String {
+        switch self {
+        case .home: return "house.fill"
+        case .worlds: return "globe.americas.fill"
+        case .servers: return "server.rack"
+        case .library: return "square.stack.3d.up.fill"
+        }
+    }
+}
+
+enum Panel: String, Identifiable {
+    case profile, settings, server
+    var id: String { rawValue }
+}
+
+struct Launcher: View {
+    @ObservedObject private var client = ClientOverlay.shared
+    @State private var chooseResources = false
+    @State private var importing = false
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("player") private var player = "Player"
+    @State private var page: Page = .home
+    @State private var panel: Panel?
+    @State private var practice = false
+    @Namespace private var navigation
+
+    var body: some View {
+        GeometryReader { proxy in
+            let compact = proxy.size.height < 365
+            let narrow = proxy.size.width < 620
+            ZStack {
+                SceneArt()
+                if page != .home { Color.ink.opacity(0.46).ignoresSafeArea() }
+                VStack(spacing: compact ? 6 : 12) {
+                    HStack(spacing: 10) {
+                        Brand().frame(width: 42, height: 42).accessibilityHidden(true)
+                        Text(page == .home ? "MOBILE" : page.rawValue.uppercased())
+                            .font(.system(size: 13, weight: .heavy, design: .rounded)).tracking(2.3)
+                        Spacer()
+                        Button { panel = .profile } label: {
+                            HStack(spacing: 9) {
+                                Avatar().frame(width: 29, height: 29)
+                                if !narrow {
+                                    Text(player).font(.subheadline.bold()).lineLimit(1)
+                                        .truncationMode(.tail).fixedSize(horizontal: true, vertical: false)
+                                }
+                            }.padding(.leading, 8).padding(.trailing, narrow ? 8 : 16)
+                                .frame(height: 44).glass(24)
+                        }.accessibilityLabel("Player profile, \(player)")
+                        Button { panel = .settings } label: {
+                            Image(systemName: "gearshape.fill").frame(width: 44, height: 44).glass(24)
+                        }.accessibilityLabel("Settings")
+                    }
+                    Group {
+                        switch page {
+                        case .home:
+                            HStack {
+                                VStack(alignment: .leading, spacing: compact ? 9 : 15) {
+                                    HStack(spacing: 9) {
+                                        Capsule().fill(Color.ember).frame(width: 24, height: 3)
+                                        Text("HORIZON  26.4").tracking(2.6).font(.system(size: 12, weight: .bold))
+                                    }
+                                    Text("RustCraft").tracking(-3)
+                                        .font(.system(size: min(99, proxy.size.height * 0.19), weight: .black, design: .rounded))
+                                        .minimumScaleFactor(0.6).lineLimit(1)
+                                        .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+                                    HStack(spacing: 12) {
+                                        Button {
+                                            if client.linked { client.launcher = false }
+                                            else if Disk.hasClientResources {
+                                                store.problem = "Reopen the app with the Horizon client linked to load your resources."
+                                            } else { chooseResources = true }
+                                        } label: {
+                                            Label(client.linked ? "Play" : importing ? "Importing…" : "Set up game",
+                                                  systemImage: client.linked ? "play.fill" : "folder.fill")
+                                                .padding(.horizontal, narrow ? 16 : 25).frame(height: compact ? 46 : 54)
+                                                .background(LinearGradient(colors: [.ember, Color(red: 0.91, green: 0.255, blue: 0.035)],
+                                                                           startPoint: .top, endPoint: .bottom), in: Capsule())
+                                                .overlay(Capsule().stroke(.white.opacity(0.24)))
+                                                .shadow(color: .ember.opacity(0.23), radius: 15, y: 6)
+                                        }
+                                        .disabled(importing)
+                                        Button { practice = true } label: {
+                                            Label("Controls", systemImage: "gamecontroller.fill")
+                                                .padding(.horizontal, narrow ? 14 : 21).frame(height: compact ? 46 : 54).glass(30)
+                                        }
+                                    }.font(.system(size: narrow ? 14 : 16, weight: .bold, design: .rounded))
+                                }.padding(.leading, narrow ? 3 : 18)
+                                Spacer(minLength: 0)
+                            }
+                        case .worlds: FilesPage(worlds: true)
+                        case .servers: ServersPage { panel = .server }
+                        case .library: FilesPage(worlds: false)
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity).id(page)
+                    HStack(spacing: 3) {
+                        ForEach(Page.allCases, id: \.self) { item in
+                            Button { page = item } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: item.icon).foregroundStyle(item == page ? Color.ember : Color.white.opacity(0.8))
+                                    if !narrow || page == item { Text(item.rawValue) }
+                                }.font(.system(size: 14, weight: .semibold, design: .rounded))
+                                    .padding(.horizontal, narrow ? 15 : 21).frame(height: 44)
+                                    .background {
+                                        if page == item {
+                                            Capsule().fill(.white.opacity(0.14))
+                                                .matchedGeometryEffect(id: "selected", in: navigation)
+                                        }
+                                    }.contentShape(Rectangle())
+                            }.accessibilityLabel(item.rawValue)
+                                .accessibilityAddTraits(page == item ? .isSelected : [])
+                        }
+                    }.padding(5).glass(28)
+                }
+                .padding(.horizontal, narrow ? 12 : 24)
+                .padding(.vertical, compact ? 6 : 13)
+                .frame(maxWidth: 1250)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: page)
+            .sensoryFeedback(.selection, trigger: page)
+        }
+        .buttonStyle(.plain)
+        .statusBarHidden()
+        .foregroundStyle(.white)
+        .sheet(item: $panel) { item in
+            switch item {
+            case .settings: Preferences()
+            case .profile: Profile()
+            case .server: AddServer()
+            }
+        }
+        .fullScreenCover(isPresented: $practice) { Practice() }
+        .fileImporter(isPresented: $chooseResources, allowedContentTypes: [.folder]) { result in
+            guard case let .success(folder) = result else { return }
+            importing = true
+            Task {
+                defer { importing = false }
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try Disk.installResources(folder)
+                    }.value
+                    store.problem = "26.4 resources installed. Close and reopen RustCraft to start Horizon."
+                } catch { store.problem = error.localizedDescription }
+            }
+        }
+        .alert("RustCraft", isPresented: Binding(get: { store.problem != nil },
+                                               set: { if !$0 { store.problem = nil } })) {
+            Button("OK", role: .cancel) { store.problem = nil }
+        } message: { Text(store.problem ?? "") }
+    }
+}

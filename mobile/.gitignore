@@ -1,0 +1,4 @@
+/target/
+**/xcuserdata/
+**/__pycache__/
+*.xcuserstate

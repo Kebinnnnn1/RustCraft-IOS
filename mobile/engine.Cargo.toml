@@ -1,0 +1,20 @@
+[package]
+name = "rustcraft-ios"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "engine.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+horizon-core = { path = "../horizon-core" }
+horizon-game = { path = "../horizon-game", optional = true, default-features = false }
+horizon-world = { path = "../horizon-world" }
+horizon-protocol = { path = "../horizon-protocol" }
+
+[features]
+client = ["dep:horizon-game"]
+
+[lints]
+workspace = true
