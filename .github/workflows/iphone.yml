@@ -1,0 +1,53 @@
+name: Horizon 26.4 unsigned iPhone
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['mobile/**', 'engine/research-lock.json', '.github/workflows/iphone.yml']
+permissions:
+  contents: read
+concurrency:
+  group: iphone-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  iphone:
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message != 'Initialize private iOS build'
+    runs-on: macos-15
+    timeout-minutes: 110
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '17.0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_DEV_INCREMENTAL: 'false'
+      CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/local-build/ios-source/target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare device toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios
+          echo RUSTUP_TOOLCHAIN=1.100.1 >> "$GITHUB_ENV"
+      - name: Check Swift and control logic
+        run: |
+          bash mobile/tools/iphone.sh check
+          cargo test --locked --manifest-path mobile/Cargo.toml
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ios-26.4-cargo-${{ runner.arch }}-${{ hashFiles('mobile/ios-engine.patch') }}
+      - name: Compile pinned Horizon with Metal and Swift bridge
+        run: python3 mobile/port.py --with-client
+      - name: Link and package unsigned device app
+        run: bash mobile/tools/iphone.sh package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustCraft-26.4-unsigned
+          path: RustCraft-26.4-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
