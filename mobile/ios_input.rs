@@ -20,7 +20,6 @@ struct State {
     view: Option<(usize, bool)>,
     held: u32,
     queue: Vec<Event>,
-    landscape: Option<bool>,
 }
 
 thread_local! { static STATE: RefCell<State> = RefCell::default(); }
@@ -46,11 +45,6 @@ impl State {
 
 pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
     STATE.with_borrow_mut(|s| {
-        if kind == 5 {
-            s.reset();
-            s.landscape = Some(mask != 0);
-            return;
-        }
         if kind == 3 || !x.is_finite() || !y.is_finite() || s.queue.len() >= 256 {
             s.reset();
             return;
@@ -81,8 +75,23 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
     });
 }
 
-pub(crate) fn orientation_change() -> Option<bool> {
-    STATE.with_borrow_mut(|s| s.landscape.take())
+// An explicit desktop size overrides UIScreen.bounds in winit. Always let
+// UIKit size the Metal view, including the title and loading windows.
+#[cfg(target_os = "ios")]
+pub(crate) fn screen(mut attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    use winit::platform::ios::{ValidOrientations, WindowAttributesExtIOS};
+    attributes.inner_size = None;
+    attributes.fullscreen = None;
+    attributes.with_valid_orientations(ValidOrientations::Landscape)
+        .with_prefers_status_bar_hidden(true)
+}
+
+// The title can remain interactive indefinitely before the game overlay exists.
+#[cfg(any(test, target_os = "ios"))]
+pub(crate) fn title_ready() {
+    if let Some(show) = STATE.with_borrow(|state| state.callback) {
+        show(std::ptr::null_mut(), false);
+    }
 }
 
 pub(crate) fn drain(view: *mut c_void, playing: bool) -> Vec<Event> {
@@ -108,14 +117,21 @@ pub(crate) fn drain(view: *mut c_void, playing: bool) -> Vec<Event> {
 mod tests {
     use super::*;
     #[test]
-    fn game_locks_landscape_and_launcher_restores_rotation() {
-        submit(5, 1, 0., 0.);
-        submit(3, 0, 0., 0.);
-        assert_eq!(orientation_change(), Some(true));
-        assert_eq!(orientation_change(), None);
-        submit(5, 0, 0., 0.);
-        assert_eq!(orientation_change(), Some(false));
+    fn title_ready_does_not_consume_the_first_overlay_attachment() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn record(view: *mut c_void, playing: bool) {
+            let bit = if view.is_null() && !playing { 1 } else { 2 };
+            CALLS.fetch_or(bit, Ordering::Relaxed);
+        }
+        register(record);
+        title_ready();
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        drain(std::ptr::dangling_mut::<u8>().cast(), false);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 3);
+        STATE.with_borrow_mut(|s| *s = State::default());
     }
+
     #[test]
     fn quick_taps_wheel_and_cancel() {
         let v = std::ptr::null_mut();

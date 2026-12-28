@@ -63,8 +63,8 @@ private enum Preparation {
     }
 }
 
-// winit must start before UIApplicationMain. Consume permission on disk before
-// crossing into Rust so even a process exit or watchdog kill leaves a usable launcher.
+// A leftover startup log signals an interrupted launch. A one-shot retry
+// overrides recovery, and a successful title frame clears the marker.
 @MainActor
 private enum EngineLaunch {
     static let ticket = Disk.root.appendingPathComponent(".launch-once")
@@ -77,11 +77,11 @@ private enum EngineLaunch {
     }
 
     static func begin() -> Bool {
-        guard FileManager.default.fileExists(atPath: ticket.path) else {
-            notice = "Resources are installed. Choose Start Horizon to try the engine on the next launch, or import another copy."
+        let requested = FileManager.default.fileExists(atPath: ticket.path)
+        if !requested && FileManager.default.fileExists(atPath: log.path) {
+            notice = "Horizon did not finish starting. Your files are still here."
             if let file = try? FileHandle(forReadingFrom: log) {
                 defer { try? file.close() }
-                notice = "Horizon did not finish starting. Your files are still here."
                 if let end = try? file.seekToEnd() {
                     try? file.seek(toOffset: end > 900 ? end - 900 : 0)
                     if let bytes = try? file.read(upToCount: 900), !bytes.isEmpty {
@@ -91,7 +91,7 @@ private enum EngineLaunch {
             }
             return false
         }
-        do { try FileManager.default.removeItem(at: ticket) }
+        do { if requested { try FileManager.default.removeItem(at: ticket) } }
         catch { notice = error.localizedDescription; return false }
         let fd = open(log.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
         if fd >= 0 {
@@ -110,13 +110,10 @@ private enum EngineLaunch {
         }
     }
 
-    static func attached() {
+    static func started() {
         restoreError()
-        // Only resume automatic startup once the launcher has stayed alive.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
-            try? FileManager.default.removeItem(at: log)
-            try? request()
-        }
+        // Reaching the title or game overlay confirms startup, even on a short session.
+        try? FileManager.default.removeItem(at: log)
     }
 }
 
@@ -126,14 +123,30 @@ enum RustCraftApp {
     static func main() {
         let player = UserDefaults.standard.string(forKey: "player") ?? "Player"
         if Disk.hasClientResources && EngineLaunch.begin() {
+            // Request landscape as soon as the engine window exists, including
+            // menus displayed before the Swift control overlay attaches.
+            let rotation = NotificationCenter.default.addObserver(
+                forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main
+            ) { notification in
+                MainActor.assumeIsolated {
+                    guard let window = notification.object as? UIWindow,
+                          window.windowLevel == .normal else { return }
+                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
+                }
+            }
             // winit calls UIApplicationMain. No SwiftUI App or second run loop.
             let status = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, playing in
-                guard let view else { return }
                 MainActor.assumeIsolated {
+                    guard let view else {
+                        EngineLaunch.started()
+                        return
+                    }
                     let parent = Unmanaged<UIView>.fromOpaque(view).takeUnretainedValue()
                     ClientOverlay.shared.attach(parent, playing: playing)
                 }
             }
+            NotificationCenter.default.removeObserver(rotation)
             EngineLaunch.restoreError()
             EngineLaunch.notice = "Horizon returned before opening its window (code \(status)). Check the 26.4 resources."
         }
@@ -162,8 +175,8 @@ private final class ClientOverlay: ObservableObject {
     @Published var launcher = true {
         didSet {
             guard linked, launcher != oldValue else { return }
-            rc_client_input(5, launcher ? 0 : 1, 0, 0)
-            let mask: UIInterfaceOrientationMask = launcher ? .allButUpsideDown : .landscape
+            rc_client_input(3, 0, 0, 0)
+            let mask: UIInterfaceOrientationMask = .landscape
             DispatchQueue.main.async { [weak self] in
                 guard let root = self?.host?.view.window?.rootViewController else { return }
                 root.setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -176,7 +189,7 @@ private final class ClientOverlay: ObservableObject {
     func attach(_ view: UIView, playing: Bool) {
         self.playing = playing
         guard host?.view.superview !== view, let parent = view.window?.rootViewController else { return }
-        if !linked { EngineLaunch.attached() }
+        if !linked { EngineLaunch.started() }
         linked = true
         let controller = UIHostingController(rootView: ClientRoot())
         parent.addChild(controller)
