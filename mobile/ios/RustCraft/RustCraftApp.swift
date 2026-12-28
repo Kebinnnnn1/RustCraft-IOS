@@ -1,6 +1,66 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import CryptoKit
+
+// Piston supplies the exact index used by the PC build. The private IPA also
+// carries the results of the PC's Java exporters, which cannot run under UIKit.
+private enum Preparation {
+    static let versionHash = "75b80faa89ef27c85ce7516cfadfd6d5b2c66c0bf06f5194307ec390090ebb0c"
+    static let indexHash = "9bdf82a289ca963817d7391d7f5cfb55500f542a3eb839670313c86815c8ab1a"
+    static let versionURL = "https://piston-meta.mojang.com/v1/packages/f28593f100192e4ff35c66734d29aad86fc7afd8/26.4.json"
+    static let pack = Bundle.main.url(forResource: "Horizon26", withExtension: "zip")
+    static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+    static func verified(_ address: String, hash: String, fallback: String) async throws -> Data {
+        if let url = URL(string: address), url.scheme == "https", url.host == "piston-meta.mojang.com" {
+            do {
+                let request = URLRequest(url: url, timeoutInterval: 12)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 200, digest(data) == hash { return data }
+            } catch { try Task.checkCancellation() }
+        }
+        guard let url = Bundle.main.url(forResource: fallback, withExtension: "json"),
+              let data = try? Data(contentsOf: url), digest(data) == hash else {
+            throw ImportFailure("Could not verify 26.4. Check your connection and try again.")
+        }
+        return data
+    }
+    static func index() async throws -> Data {
+        struct Manifest: Decodable {
+            struct Index: Decodable { let url: String }
+            let id: String
+            let assetIndex: Index
+        }
+        let data = try await verified(versionURL, hash: versionHash, fallback: "PistonVersion")
+        let version = try JSONDecoder().decode(Manifest.self, from: data)
+        guard version.id == "26.4" else { throw ImportFailure("Unexpected Piston release.") }
+        return try await verified(version.assetIndex.url, hash: indexHash, fallback: "PistonIndex")
+    }
+    static func install(_ index: Data) throws {
+        guard let pack else { throw ImportFailure("This build needs the private 26.4 resource pack.") }
+        let fm = FileManager.default
+        try fm.createDirectory(at: Disk.root, withIntermediateDirectories: true)
+        let tmp = Disk.root.appendingPathComponent(".prepare-" + UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: tmp) }
+        guard rc_unpack_resources(pack.path, tmp.path) else {
+            throw ImportFailure("Extraction failed. Free at least 1 GB and try again.")
+        }
+        try index.write(to: tmp.appendingPathComponent("asset-index.json"), options: .atomic)
+        let manifest = try Data(contentsOf: tmp.appendingPathComponent("horizon-resources.json"))
+        guard digest(manifest) == "697affec3ac1ea6639cae26b13849d57dd0461748753973ab1e758a52a4d6b7b",
+              ["data", "assets", "worldgen", "horizon-data.bin", "gameplay-facts.json",
+               "facts.json", "block-tags.json", "cached-collision.nbt"].allSatisfy({
+                  fm.fileExists(atPath: tmp.appendingPathComponent($0).path)
+              }) else { throw ImportFailure("The bundled resources do not match Horizon 26.4.") }
+        if fm.fileExists(atPath: Disk.resources.path) {
+            _ = try fm.replaceItemAt(Disk.resources, withItemAt: tmp)
+        } else {
+            try fm.moveItem(at: tmp, to: Disk.resources)
+        }
+    }
+}
 
 @main
 @MainActor
@@ -169,6 +229,27 @@ struct Launcher: View {
     @State private var pickResources = false
     @State private var zipped = true
     @State private var importing = false
+    @State private var preparationText = ""
+    @State private var ready = Disk.hasClientResources
+    @MainActor private func prepare() async {
+        guard !importing else { return }
+        importing = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = false
+            importing = false
+            preparationText = ""
+        }
+        do {
+            preparationText = "Checking Piston for 26.4…"
+            let index = try await Preparation.index()
+            preparationText = "Installing game files… Keep the app open."
+            try await Task.detached(priority: .userInitiated) { try Preparation.install(index) }.value
+            guard Disk.hasClientResources else { throw ImportFailure("Resource verification failed.") }
+            ready = true
+            store.problem = "Ready! Close RustCraft from the app switcher and reopen it to start Horizon."
+        } catch { store.problem = error.localizedDescription }
+    }
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("player") private var player = "Player"
@@ -222,12 +303,14 @@ struct Launcher: View {
                                     actions {
                                         Button {
                                             if client.linked { client.launcher = false }
-                                            else if Disk.hasClientResources {
-                                                store.problem = "Reopen the app with the Horizon client linked to load your resources."
+                                            else if ready {
+                                                store.problem = "Close RustCraft from the app switcher and reopen it to start Horizon."
+                                            } else if Preparation.pack != nil {
+                                                Task { await prepare() }
                                             } else { chooseResources = true }
                                         } label: {
-                                            Label(client.linked ? "Play" : importing ? "Importing…" : "Set up game",
-                                                  systemImage: client.linked ? "play.fill" : "folder.fill")
+                                            Label(client.linked ? "Play" : importing ? "Preparing…" : ready ? "Reopen app" : "Prepare resources",
+                                                  systemImage: client.linked ? "play.fill" : "arrow.down.circle.fill")
                                                 .padding(.horizontal, narrow ? 16 : 25).frame(minWidth: portrait ? 224 : nil).frame(height: compact ? 46 : 54)
                                                 .background(LinearGradient(colors: [.ember, Color(red: 0.91, green: 0.255, blue: 0.035)],
                                                                            startPoint: .top, endPoint: .bottom), in: Capsule())
@@ -277,6 +360,18 @@ struct Launcher: View {
         .buttonStyle(.plain)
         .statusBarHidden()
         .foregroundStyle(.white)
+        .overlay {
+            if importing {
+                ZStack {
+                    Color.black.opacity(0.55).ignoresSafeArea()
+                    VStack(spacing: 15) {
+                        ProgressView().tint(.white)
+                        Text(preparationText.isEmpty ? "Importing resources…" : preparationText)
+                            .multilineTextAlignment(.center).foregroundStyle(.white)
+                    }.padding(24).glass().padding()
+                }
+            }
+        }
         .sheet(item: $panel) { item in
             switch item {
             case .settings: Preferences()
@@ -305,6 +400,7 @@ struct Launcher: View {
                     try await Task.detached(priority: .userInitiated) {
                         try Disk.installResources(folder, zipped: archive)
                     }.value
+                    ready = true
                     store.problem = "26.4 resources installed. Close and reopen RustCraft to start Horizon."
                 } catch { store.problem = error.localizedDescription }
             }
