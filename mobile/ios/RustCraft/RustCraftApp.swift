@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Darwin
 import UniformTypeIdentifiers
 import CryptoKit
 
@@ -62,20 +63,79 @@ private enum Preparation {
     }
 }
 
+// winit must start before UIApplicationMain. Consume permission on disk before
+// crossing into Rust so even a process exit or watchdog kill leaves a usable launcher.
+@MainActor
+private enum EngineLaunch {
+    static let ticket = Disk.root.appendingPathComponent(".launch-once")
+    static let log = Disk.root.appendingPathComponent("startup.log")
+    static var savedError: Int32 = -1
+    static var notice: String?
+
+    static func request() throws {
+        try Data().write(to: ticket, options: .atomic)
+    }
+
+    static func begin() -> Bool {
+        guard FileManager.default.fileExists(atPath: ticket.path) else {
+            notice = "Resources are installed. Choose Start Horizon to try the engine on the next launch, or import another copy."
+            if let file = try? FileHandle(forReadingFrom: log) {
+                defer { try? file.close() }
+                notice = "Horizon did not finish starting. Your files are still here."
+                if let end = try? file.seekToEnd() {
+                    try? file.seek(toOffset: end > 900 ? end - 900 : 0)
+                    if let bytes = try? file.read(upToCount: 900), !bytes.isEmpty {
+                        notice = (notice ?? "") + "\n\n" + String(decoding: bytes, as: UTF8.self)
+                    }
+                }
+            }
+            return false
+        }
+        do { try FileManager.default.removeItem(at: ticket) }
+        catch { notice = error.localizedDescription; return false }
+        let fd = open(log.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+        if fd >= 0 {
+            savedError = dup(STDERR_FILENO)
+            if savedError >= 0 { _ = dup2(fd, STDERR_FILENO) }
+            close(fd)
+        }
+        return true
+    }
+
+    static func restoreError() {
+        if savedError >= 0 {
+            _ = dup2(savedError, STDERR_FILENO)
+            close(savedError)
+            savedError = -1
+        }
+    }
+
+    static func attached() {
+        restoreError()
+        // Only resume automatic startup once the launcher has stayed alive.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+            try? FileManager.default.removeItem(at: log)
+            try? request()
+        }
+    }
+}
+
 @main
 @MainActor
 enum RustCraftApp {
     static func main() {
         let player = UserDefaults.standard.string(forKey: "player") ?? "Player"
-        if Disk.hasClientResources {
+        if Disk.hasClientResources && EngineLaunch.begin() {
             // winit calls UIApplicationMain. No SwiftUI App or second run loop.
-            _ = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, playing in
+            let status = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, playing in
                 guard let view else { return }
                 MainActor.assumeIsolated {
                     let parent = Unmanaged<UIView>.fromOpaque(view).takeUnretainedValue()
                     ClientOverlay.shared.attach(parent, playing: playing)
                 }
             }
+            EngineLaunch.restoreError()
+            EngineLaunch.notice = "Horizon returned before opening its window (code \(status)). Check the 26.4 resources."
         }
         UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil,
                           NSStringFromClass(LauncherDelegate.self))
@@ -116,6 +176,7 @@ private final class ClientOverlay: ObservableObject {
     func attach(_ view: UIView, playing: Bool) {
         self.playing = playing
         guard host?.view.superview !== view, let parent = view.window?.rootViewController else { return }
+        if !linked { EngineLaunch.attached() }
         linked = true
         let controller = UIHostingController(rootView: ClientRoot())
         parent.addChild(controller)
@@ -134,7 +195,13 @@ private struct ClientRoot: View {
     var body: some View {
         Group {
             if client.launcher {
-                Launcher().environmentObject(store).task { store.load() }
+                Launcher().environmentObject(store).task {
+                    store.load()
+                    if let message = EngineLaunch.notice {
+                        EngineLaunch.notice = nil
+                        store.problem = message
+                    }
+                }
             } else if client.playing {
                 Practice(live: true)
             } else {
@@ -289,7 +356,7 @@ struct Launcher: View {
                     }
                 }.value
                 ready = true
-                store.problem = "26.4 resources installed. Close and reopen RustCraft to start Horizon."
+                scheduleLaunch()
             } catch {
                 store.problem = "Could not import \(url.lastPathComponent). \(error.localizedDescription)"
             }
@@ -298,6 +365,15 @@ struct Launcher: View {
     @State private var importing = false
     @State private var preparationText = ""
     @State private var ready = Disk.hasClientResources
+    @State private var launchOptions = false
+    @State private var scheduled = false
+    @MainActor private func scheduleLaunch() {
+        do {
+            try EngineLaunch.request()
+            scheduled = true
+            store.problem = "Close RustCraft from the app switcher and reopen it to start Horizon."
+        } catch { store.problem = error.localizedDescription }
+    }
     @MainActor private func prepare() async {
         guard !importing else { return }
         importing = true
@@ -314,7 +390,7 @@ struct Launcher: View {
             try await Task.detached(priority: .userInitiated) { try Preparation.install(index) }.value
             guard Disk.hasClientResources else { throw ImportFailure("Resource verification failed.") }
             ready = true
-            store.problem = "Ready! Close RustCraft from the app switcher and reopen it to start Horizon."
+            scheduleLaunch()
         } catch { store.problem = error.localizedDescription }
     }
     @EnvironmentObject private var store: LibraryStore
@@ -371,12 +447,12 @@ struct Launcher: View {
                                         Button {
                                             if client.linked { client.launcher = false }
                                             else if ready {
-                                                store.problem = "Close RustCraft from the app switcher and reopen it to start Horizon."
+                                                launchOptions = true
                                             } else if Preparation.pack != nil {
                                                 Task { await prepare() }
                                             } else { chooseResources = true }
                                         } label: {
-                                            Label(client.linked ? "Play" : importing ? "Preparing…" : ready ? "Reopen app" : "Prepare resources",
+                                            Label(client.linked ? "Play" : importing ? "Preparing…" : ready ? (scheduled ? "Reopen app" : "Start Horizon") : "Prepare resources",
                                                   systemImage: client.linked ? "play.fill" : "arrow.down.circle.fill")
                                                 .padding(.horizontal, narrow ? 16 : 25).frame(minWidth: portrait ? 224 : nil).frame(height: compact ? 46 : 54)
                                                 .background(LinearGradient(colors: [.ember, Color(red: 0.91, green: 0.255, blue: 0.035)],
@@ -447,6 +523,12 @@ struct Launcher: View {
             }
         }
         .fullScreenCover(isPresented: $practice) { Practice() }
+        .confirmationDialog("Horizon 26.4", isPresented: $launchOptions, titleVisibility: .visible) {
+            Button("Start on next launch") { scheduleLaunch() }
+            Button("Import ZIP") { picker = .zip }
+            Button("Open folder") { picker = .folder }
+            Button("Cancel", role: .cancel) {}
+        }
         .confirmationDialog("Set up Horizon 26.4", isPresented: $chooseResources, titleVisibility: .visible) {
             Button("Import ZIP") { picker = .zip }
             Button("Open folder") { picker = .folder }
