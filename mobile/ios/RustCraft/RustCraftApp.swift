@@ -39,7 +39,7 @@ private enum Preparation {
         guard version.id == "26.4" else { throw ImportFailure("Unexpected Piston release.") }
         return try await verified(version.assetIndex.url, hash: indexHash, fallback: "PistonIndex")
     }
-    static func install(_ index: Data) throws {
+    static func install(_ index: Data, progress: Progress) throws {
         guard let pack else { throw ImportFailure("This build needs the private 26.4 resource pack.") }
         let fm = FileManager.default
         try fm.createDirectory(at: Disk.root, withIntermediateDirectories: true)
@@ -48,6 +48,7 @@ private enum Preparation {
         guard rc_unpack_resources(pack.path, tmp.path) else {
             throw ImportFailure("Extraction failed. Free at least 1 GB and try again.")
         }
+        progress.completedUnitCount = 2
         try index.write(to: tmp.appendingPathComponent("asset-index.json"), options: .atomic)
         let manifest = try Data(contentsOf: tmp.appendingPathComponent("horizon-resources.json"))
         guard digest(manifest) == "697affec3ac1ea6639cae26b13849d57dd0461748753973ab1e758a52a4d6b7b",
@@ -69,6 +70,40 @@ private enum Preparation {
 private enum EngineLaunch {
     static let ticket = Disk.root.appendingPathComponent(".launch-once")
     static let log = Disk.root.appendingPathComponent("startup.log")
+    static var banner: UIStackView?
+    static var presented = false
+
+    static func showLoading(in window: UIWindow) {
+        guard !presented, banner == nil else { return }
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = .white
+        spinner.startAnimating()
+        let label = UILabel()
+        label.text = "Preparing graphics…"
+        label.textColor = .white
+        label.font = .preferredFont(forTextStyle: .headline)
+        let stack = UIStackView(arrangedSubviews: [spinner, label])
+        stack.isUserInteractionEnabled = false
+        stack.spacing = 12
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 14, left: 18, bottom: 14, right: 18)
+        stack.backgroundColor = .black.withAlphaComponent(0.8)
+        stack.layer.cornerRadius = 18
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        window.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: window.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: window.centerYAnchor)
+        ])
+        banner = stack
+    }
+
+    static func firstFrame() {
+        presented = true
+        banner?.removeFromSuperview()
+        banner = nil
+    }
+
     static var savedError: Int32 = -1
     static var notice: String?
 
@@ -111,6 +146,7 @@ private enum EngineLaunch {
     }
 
     static func started() {
+        firstFrame()
         restoreError()
         // Reaching the title or game overlay confirms startup, even on a short session.
         try? FileManager.default.removeItem(at: log)
@@ -123,6 +159,7 @@ enum RustCraftApp {
     static func main() {
         let player = UserDefaults.standard.string(forKey: "player") ?? "Player"
         if Disk.hasClientResources && EngineLaunch.begin() {
+            PhoneProfile.saved.apply()
             // Request landscape as soon as the engine window exists, including
             // menus displayed before the Swift control overlay attaches.
             let rotation = NotificationCenter.default.addObserver(
@@ -131,6 +168,7 @@ enum RustCraftApp {
                 MainActor.assumeIsolated {
                     guard let window = notification.object as? UIWindow,
                           window.windowLevel == .normal else { return }
+                    EngineLaunch.showLoading(in: window)
                     window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
                     window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
                 }
@@ -139,7 +177,7 @@ enum RustCraftApp {
             let status = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, playing in
                 MainActor.assumeIsolated {
                     guard let view else {
-                        EngineLaunch.started()
+                        if playing { EngineLaunch.firstFrame() } else { EngineLaunch.started() }
                         return
                     }
                     let parent = Unmanaged<UIView>.fromOpaque(view).takeUnretainedValue()
@@ -287,12 +325,13 @@ struct SceneArt: View {
 }
 
 enum Page: String, CaseIterable {
-    case home = "Home", worlds = "Worlds", servers = "Servers", library = "Library"
+    case home = "Home", worlds = "Worlds", servers = "Servers", library = "Library", performance = "Performance"
     var icon: String {
         switch self {
         case .home: return "house.fill"
         case .worlds: return "globe.americas.fill"
         case .servers: return "server.rack"
+        case .performance: return "speedometer"
         case .library: return "square.stack.3d.up.fill"
         }
     }
@@ -352,8 +391,11 @@ struct Launcher: View {
         self.selection = nil
         let url = selection.url
         let archive = selection.source == .zip
+        let progress = Progress(totalUnitCount: 3)
+        stage = progress
+        startedAt = Date()
         importing = true
-        preparationText = "Importing \(url.lastPathComponent)…"
+        preparationText = "Opening \(url.lastPathComponent)…"
         Task {
             defer {
                 importing = false
@@ -363,7 +405,7 @@ struct Launcher: View {
                 try await Task.detached(priority: .userInitiated) {
                     // Only the ZIP picker uses asCopy. Never remove an opened folder.
                     defer { if archive { try? FileManager.default.removeItem(at: url) } }
-                    try Disk.installResources(url, zipped: archive)
+                    try Disk.installResources(url, zipped: archive, progress: progress)
                     guard Disk.hasClientResources else {
                         throw ImportFailure("The installed resources failed verification.")
                     }
@@ -376,6 +418,8 @@ struct Launcher: View {
         }
     }
     @State private var importing = false
+    @State private var stage = Progress(totalUnitCount: 3)
+    @State private var startedAt = Date()
     @State private var preparationText = ""
     @State private var ready = Disk.hasClientResources
     @State private var launchOptions = false
@@ -384,11 +428,14 @@ struct Launcher: View {
         do {
             try EngineLaunch.request()
             scheduled = true
-            store.problem = "Close RustCraft from the app switcher and reopen it to start Horizon."
+            store.problem = "Resources ready. Close RustCraft from the app switcher and reopen it to start Horizon."
         } catch { store.problem = error.localizedDescription }
     }
     @MainActor private func prepare() async {
         guard !importing else { return }
+        let progress = Progress(totalUnitCount: 3)
+        stage = progress
+        startedAt = Date()
         importing = true
         UIApplication.shared.isIdleTimerDisabled = true
         defer {
@@ -399,8 +446,8 @@ struct Launcher: View {
         do {
             preparationText = "Checking Piston for 26.4…"
             let index = try await Preparation.index()
-            preparationText = "Installing game files… Keep the app open."
-            try await Task.detached(priority: .userInitiated) { try Preparation.install(index) }.value
+            progress.completedUnitCount = 1
+            try await Task.detached(priority: .userInitiated) { try Preparation.install(index, progress: progress) }.value
             guard Disk.hasClientResources else { throw ImportFailure("Resource verification failed.") }
             ready = true
             scheduleLaunch()
@@ -417,7 +464,7 @@ struct Launcher: View {
     var body: some View {
         GeometryReader { proxy in
             let compact = proxy.size.height < 365
-            let narrow = proxy.size.width < 620
+            let narrow = proxy.size.width < 740
             let portrait = proxy.size.height > proxy.size.width
             ZStack {
                 SceneArt()
@@ -485,6 +532,7 @@ struct Launcher: View {
                         case .worlds: FilesPage(worlds: true)
                         case .servers: ServersPage { panel = .server }
                         case .library: FilesPage(worlds: false)
+                        case .performance: PerformancePage(linked: client.linked)
                         }
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).id(page)
                     HStack(spacing: 3) {
@@ -494,7 +542,7 @@ struct Launcher: View {
                                     Image(systemName: item.icon).foregroundStyle(item == page ? Color.ember : Color.white.opacity(0.8))
                                     if !narrow || page == item { Text(item.rawValue) }
                                 }.font(.system(size: 14, weight: .semibold, design: .rounded))
-                                    .padding(.horizontal, narrow ? 15 : 21).frame(height: 44)
+                                    .padding(.horizontal, narrow ? 10 : 14).frame(height: 44)
                                     .background {
                                         if page == item {
                                             Capsule().fill(.white.opacity(0.14))
@@ -520,11 +568,23 @@ struct Launcher: View {
             if importing {
                 ZStack {
                     Color.black.opacity(0.55).ignoresSafeArea()
-                    VStack(spacing: 15) {
-                        ProgressView().tint(.white)
-                        Text(preparationText.isEmpty ? "Importing resources…" : preparationText)
-                            .multilineTextAlignment(.center).foregroundStyle(.white)
-                    }.padding(24).glass().padding()
+                    TimelineView(.periodic(from: startedAt, by: 0.3)) { time in
+                        let percent = rc_unpack_percent()
+                        let step = stage.completedUnitCount
+                        VStack(spacing: 12) {
+                            Text("HORIZON 26.4").font(.caption.bold()).tracking(2).foregroundStyle(Color.ember)
+                            Text(percent >= 0 ? "Extracting ZIP entries" : step == 2 ? "Verifying resources…" : step == 1 ? "Installing game files…" : preparationText)
+                                .multilineTextAlignment(.center).font(.headline)
+                            if percent >= 0 {
+                                ProgressView(value: Double(percent), total: 100).tint(.ember)
+                                Text("\(percent)% of entries").monospacedDigit()
+                            } else {
+                                ProgressView().tint(.white)
+                            }
+                            Text("Keep RustCraft open · \(Int(max(0, time.date.timeIntervalSince(startedAt))))s")
+                                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                        }.padding(22).frame(maxWidth: 340).glass().padding()
+                    }
                 }
             }
         }

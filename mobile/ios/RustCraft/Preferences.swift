@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 struct Face: View {
     let item: LocalItem
@@ -118,6 +119,119 @@ struct Preferences: View {
         VStack {
             LabeledContent(name, value: value.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
             Slider(value: value, in: range, step: 0.05).accessibilityLabel(name)
+        }
+    }
+}
+
+struct PhoneProfile: Codable, Equatable {
+    var scale = 75
+    var fps = 60
+    var chunks = 6
+    var textures = 128
+    var particles = 1
+    var dynamic = true
+
+    static let saver = PhoneProfile(scale: 50, fps: 30, chunks: 4, textures: 64, particles: 2, dynamic: false)
+    static let balanced = PhoneProfile()
+    static let quality = PhoneProfile(scale: 100, fps: 60, chunks: 10, textures: 256, particles: 0, dynamic: false)
+    static var saved: PhoneProfile {
+        guard let data = UserDefaults.standard.data(forKey: "phoneProfile"),
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              [50, 65, 75, 85, 100].contains(value.scale),
+              [30, 60, 120].contains(value.fps),
+              (2...16).contains(value.chunks), [64, 128, 256].contains(value.textures),
+              (0...2).contains(value.particles) else { return .balanced }
+        return value
+    }
+
+    func apply() {
+        rc_set_performance(UInt32(scale), UInt32(fps), UInt32(chunks),
+                           UInt32(textures), UInt32(particles), dynamic)
+    }
+}
+
+struct PerformancePage: View {
+    @State private var profile = PhoneProfile.saved
+    @State private var saved = PhoneProfile.saved
+    @State private var error: String?
+    let linked: Bool
+
+    private var thermal: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "Normal"
+        case .fair: return "Warm"
+        case .serious: return "Hot"
+        case .critical: return "Critical"
+        @unknown default: return "Unknown"
+        }
+    }
+
+    private func choices(_ title: String, _ selection: Binding<Int>, _ options: [Int], suffix: String = "") -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.subheadline.weight(.semibold))
+            Picker(title, selection: selection) {
+                ForEach(options, id: \.self) { value in
+                    Text("\(value)\(suffix)").tag(value)
+                }
+            }.pickerStyle(.segmented)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                TimelineView(.periodic(from: .now, by: 2)) { _ in
+                    let available = ByteCountFormatter.string(fromByteCount: Int64(os_proc_available_memory()), countStyle: .memory)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label("Memory available to app  \(available)", systemImage: "memorychip")
+                        Label("Device temperature  \(thermal)", systemImage: "thermometer.medium")
+                        if ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= 2 {
+                            Text("Try Saver to reduce heat and battery use.").foregroundStyle(Color.ember)
+                        }
+                    }.font(.footnote.monospacedDigit())
+                }
+                HStack {
+                    preset("Saver", .saver)
+                    preset("Balanced", .balanced)
+                    preset("Quality", .quality)
+                }
+                choices(profile.dynamic ? "Minimum world resolution" : "World resolution", $profile.scale, [50, 65, 75, 85, 100], suffix: "%")
+                Toggle("Dynamic resolution", isOn: $profile.dynamic)
+                Text(profile.dynamic ? "Horizon adjusts the world up to 100% to target your frame rate. Menus stay sharp." : "Lower values reduce the number of pixels drawn in the world.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                choices("Frame rate limit", $profile.fps, [30, 60] + (UIScreen.main.maximumFramesPerSecond >= 120 ? [120] : []), suffix: " FPS")
+                Stepper("Render distance · \(profile.chunks) chunks", value: $profile.chunks, in: 2...16)
+                Text("Particles").font(.subheadline.weight(.semibold))
+                Picker("Particles", selection: $profile.particles) {
+                    Text("All").tag(0)
+                    Text("Reduced").tag(1)
+                    Text("Minimal").tag(2)
+                }.pickerStyle(.segmented)
+                choices("Block texture memory", $profile.textures, [64, 128, 256], suffix: " MiB")
+                Text("Texture changes take effect when resources next load. iOS manages total app memory. Shorter render distances also reduce memory use.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button {
+                    do {
+                        UserDefaults.standard.set(try JSONEncoder().encode(profile), forKey: "phoneProfile")
+                        profile.apply()
+                        saved = profile
+                        error = nil
+                    } catch { self.error = error.localizedDescription }
+                } label: {
+                    Text(profile == saved ? (linked ? "Settings applied" : "Saved for launch") : "Apply changes")
+                        .bold().frame(maxWidth: .infinity).padding(12)
+                        .background(Color.ember.opacity(profile == saved ? 0.35 : 0.9), in: Capsule())
+                }.disabled(profile == saved)
+                if let error { Text(error).foregroundStyle(.red) }
+            }.padding(18)
+        }.frame(maxWidth: 780).glass(24).tint(.ember)
+    }
+
+    private func preset(_ name: String, _ value: PhoneProfile) -> some View {
+        Button { profile = value } label: {
+            Text(name).font(.subheadline.bold()).minimumScaleFactor(0.75).lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 42)
+                .background(profile == value ? Color.ember : .white.opacity(0.12), in: Capsule())
         }
     }
 }

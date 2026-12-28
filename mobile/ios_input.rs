@@ -24,6 +24,36 @@ struct State {
 
 thread_local! { static STATE: RefCell<State> = RefCell::default(); }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Performance {
+    pub scale: u32,
+    pub fps: u32,
+    pub chunks: i32,
+    pub textures: u32,
+    pub particles: u8,
+    pub dynamic: bool,
+}
+
+// Startup and Swift UI callbacks both run on the event loop thread. Keep
+// settings independent of transient input so a focus reset cannot drop them.
+thread_local! {
+    static PROFILE: std::cell::Cell<Option<Performance>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn configure(scale: u32, fps: u32, chunks: u32, textures: u32, particles: u32, dynamic: bool) {
+    PROFILE.set(Some(Performance {
+        scale: scale.clamp(50, 100),
+        fps: fps.clamp(30, 120),
+        chunks: chunks.clamp(2, 16) as i32,
+        textures: if textures == 0 { 0 } else { textures.clamp(64, 256) },
+        particles: particles.min(2) as u8,
+        dynamic,
+    }));
+}
+
+pub(crate) fn profile() -> Option<Performance> { PROFILE.get() }
+pub(crate) fn take_profile() -> Option<Performance> { PROFILE.replace(None) }
+
 pub fn register(callback: Overlay) {
     STATE.with_borrow_mut(|s| s.callback = Some(callback));
 }
@@ -86,6 +116,13 @@ pub(crate) fn screen(mut attributes: winit::window::WindowAttributes) -> winit::
         .with_prefers_status_bar_hidden(true)
 }
 
+#[cfg(target_os = "ios")]
+pub(crate) fn first_frame() {
+    if let Some(show) = STATE.with_borrow(|state| state.callback) {
+        show(std::ptr::null_mut(), true);
+    }
+}
+
 // The title can remain interactive indefinitely before the game overlay exists.
 #[cfg(any(test, target_os = "ios"))]
 pub(crate) fn title_ready() {
@@ -132,6 +169,16 @@ mod tests {
         STATE.with_borrow_mut(|s| *s = State::default());
     }
 
+    #[test]
+    fn profile_survives_resets_and_is_applied_once() {
+        configure(25, 500, 0, 1024, 9, true);
+        submit(3, 0, 0., 0.);
+        let expected = Some(Performance { scale: 50, fps: 120, chunks: 2,
+            textures: 256, particles: 2, dynamic: true });
+        assert_eq!(profile(), expected);
+        assert_eq!(take_profile(), expected);
+        assert_eq!(take_profile(), None);
+    }
     #[test]
     fn quick_taps_wheel_and_cancel() {
         let v = std::ptr::null_mut();

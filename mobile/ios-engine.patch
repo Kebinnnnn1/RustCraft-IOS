@@ -552,12 +552,16 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -598,4 +598,129 @@
+@@ -598,4 +598,133 @@
 
 +#[cfg(target_os = "ios")]
 +impl Game<'_> {
 +    fn ios_events(&mut self, event_loop: &ActiveEventLoop) {
 +        use crate::ios_input::{Event, drain};
++        if let Some(profile) = crate::ios_input::take_profile() {
++            profile.apply(&mut self.settings);
++            self.apply_settings();
++        }
 +        use winit::event::{ElementState, MouseButton};
 +        use winit::keyboard::KeyCode;
 +        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -682,7 +686,7 @@
  impl ApplicationHandler for Game<'_> {
      fn resumed(&mut self, event_loop: &ActiveEventLoop) {
          if self.window.is_some() {
-@@ -604,6 +729,7 @@
+@@ -604,6 +733,7 @@
          debug_keys::warm_debug_cpu();
          // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
          let fullscreen = self.settings.fullscreen || self.options.fullscreen;
@@ -690,7 +694,7 @@
          let size = self.options.window_size.map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes =
-@@ -620,10 +746,14 @@
+@@ -620,10 +750,14 @@
          self.unclaimed_window = agent_started && !self.options.offscreen;
          // `--offscreen` renders into a texture: its window would only show white.
          let window_step = startup::step("window.create");
@@ -707,7 +711,7 @@
                  .with_visible(!self.options.offscreen)
                  .with_active(!agent_started),
          ) {
-@@ -652,7 +782,7 @@
+@@ -652,7 +786,7 @@
                  return;
              }
          }
@@ -716,7 +720,7 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -682,7 +812,7 @@
+@@ -682,7 +816,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -725,7 +729,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +820,7 @@
+@@ -690,7 +824,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -734,7 +738,7 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +882,8 @@
+@@ -752,6 +886,8 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -873,8 +877,14 @@
          follow_keymap(&mut event);
          if let Err(error) = self.menu_event(event_loop, event) {
              self.error = Some(error);
-@@ -319,6 +342,10 @@
-             match renderer.render(&frame) {
+@@ -319,6 +342,15 @@
+-            match renderer.render(&frame) {
++            let rendered = renderer.render(&frame);
++            #[cfg(target_os = "ios")]
++            if !self.shown && matches!(&rendered, Ok(true)) {
++                crate::ios_input::first_frame();
++            }
++            match rendered {
                  Ok(true) if self.gui.is_some() && self.menu.pending.is_none() => {
 +                    #[cfg(target_os = "ios")]
 +                    if !self.title_drawn {
@@ -884,7 +894,7 @@
                  }
                  Ok(_) => {}
                  Err(e) => log::warn!("Horizon: loading screen frame failed: {e}"),
-@@ -425,7 +452,7 @@
+@@ -425,7 +457,7 @@
          let game_ms = game_at.elapsed().as_millis();
          game.renderer = Some(renderer);
          game.apply_first_launch_preset();
@@ -904,3 +914,33 @@
          let made = event_loop
              .create_window(attributes)
              .map_err(Into::into)
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -12581,6 +12581,10 @@
+         .as_deref()
+         .and_then(|dir| horizon_client::gfx::safe_start::take_watchdog(dir, std::env::consts::OS));
+     let mut early_settings = Settings::load(&Game::options_path());
++    #[cfg(target_os = "ios")]
++    if let Some(profile) = crate::ios_input::profile() {
++        profile.apply(&mut early_settings);
++    }
+     if device_loss_hold.is_some() {
+         early_settings.horizon.safe_start = device_loss_hold;
+     }
+@@ -13139,3 +13143,16 @@
+         })
+         .clone()
+ }
++
++#[cfg(target_os = "ios")]
++impl crate::ios_input::Performance {
++    fn apply(self, settings: &mut Settings) {
++        settings.horizon.resolution_scale = self.scale;
++        settings.horizon.dynamic_resolution = self.dynamic;
++        settings.horizon.target_fps = self.fps;
++        settings.max_fps = self.fps;
++        settings.render_distance = self.chunks;
++        settings.horizon.texture_budget_mib = self.textures;
++        settings.particles = self.particles;
++    }
++}

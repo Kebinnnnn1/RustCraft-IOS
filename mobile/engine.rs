@@ -9,6 +9,21 @@ const _: () = assert!(horizon_world::DATA_VERSION == 5136);
 
 type Overlay = extern "C" fn(*mut std::ffi::c_void, bool);
 
+use std::sync::atomic::{AtomicI32, Ordering};
+static UNPACK_PERCENT: AtomicI32 = AtomicI32::new(-1);
+
+#[no_mangle]
+pub extern "C" fn rc_unpack_percent() -> i32 {
+    UNPACK_PERCENT.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn rc_set_performance(scale: u32, fps: u32, chunks: u32, textures: u32, particles: u32, dynamic: bool) {
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    horizon_game::ios_input::configure(scale, fps, chunks, textures, particles, dynamic);
+    let _ = (scale, fps, chunks, textures, particles, dynamic);
+}
+
 fn unpack_resources(archive: &Path, staging: &Path) -> Result<(), Box<dyn std::error::Error>> {
     use std::fs::{self, File};
     use std::io::{self, Read};
@@ -20,6 +35,7 @@ fn unpack_resources(archive: &Path, staging: &Path) -> Result<(), Box<dyn std::e
     fs::create_dir(staging)?;
     let mut remaining = 4_u64 * 1024 * 1024 * 1024;
     for index in 0..zip.len() {
+        UNPACK_PERCENT.store((index * 100 / zip.len()) as i32, Ordering::Relaxed);
         let entry = zip.by_index(index)?;
         let path = entry.enclosed_name().ok_or("Invalid path")?;
         if entry.is_symlink()
@@ -62,7 +78,9 @@ pub unsafe extern "C" fn rc_unpack_resources(
     ) else {
         return false;
     };
-    unpack_resources(Path::new(src), Path::new(dst)).is_ok()
+    let result = unpack_resources(Path::new(src), Path::new(dst));
+    UNPACK_PERCENT.store(-1, Ordering::Relaxed);
+    result.is_ok()
 }
 
 /// # Safety

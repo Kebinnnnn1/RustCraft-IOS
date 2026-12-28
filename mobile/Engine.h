@@ -3,11 +3,13 @@
 #include <stdbool.h>
 int32_t rc_protocol_version(void);
 int32_t rc_world_version(void);
-// A null view signals the first interactive title frame before overlay attachment.
+// Null view signals the first rendered frame (true) or interactive title (false).
 typedef void (*RCOverlay)(void *view, bool playing);
 int32_t rc_run_client(const char *game, const char *resources, const char *player, RCOverlay overlay);
 // 0 split pad, 1 normalized menu pointer, 2 key pulse, 3 release all, 4 wheel
 void rc_client_input(uint32_t kind, uint32_t mask, double x, double y);
+void rc_set_performance(uint32_t scale, uint32_t fps, uint32_t chunks, uint32_t textures, uint32_t particles, bool dynamic);
+int32_t rc_unpack_percent(void);
 bool rc_unpack_resources(const char *archive, const char *staging);
 // 1 valid startup options, 0 rejected, -1 launcher-only build. Does not start gameplay.
 int32_t rc_validate_client(const char *game_dir, const char *resources,

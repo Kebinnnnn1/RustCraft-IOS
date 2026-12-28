@@ -61,7 +61,7 @@ enum Disk {
     }
     static var hasClientResources: Bool { prepared(resources) }
 
-    static func installResources(_ folder: URL, zipped: Bool) throws {
+    static func installResources(_ folder: URL, zipped: Bool, progress: Progress) throws {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
@@ -72,6 +72,7 @@ enum Disk {
         var copied: Result<Void, Error>?
         NSFileCoordinator().coordinate(readingItemAt: folder, options: [], error: &problem) { source in
             copied = Result {
+                progress.completedUnitCount = 1
                 if zipped {
                     guard rc_unpack_resources(source.path, staging.path) else {
                         throw ImportFailure("Could not extract the ZIP. Check that it’s downloaded, unencrypted, and you have enough free space.")
@@ -87,6 +88,7 @@ enum Disk {
         if let problem { throw problem }
         guard let copied else { throw ImportFailure("Could not read the resource folder.") }
         try copied.get()
+        progress.completedUnitCount = 2
         var scanError: Error?
         guard let files = fm.enumerator(at: staging, includingPropertiesForKeys: [.isSymbolicLinkKey],
                                         errorHandler: { _, error in scanError = error; return false }) else {

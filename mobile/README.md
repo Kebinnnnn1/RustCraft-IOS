@@ -33,6 +33,12 @@ The script verifies the source archive digest on extraction, applies `ios-engine
 
 Settings calls `rc_validate_client`. With the client linked, it checks for `Application Support/RustCraft/resources/horizon-resources.json` and validates startup options with Horizon's parser. It does not verify every resource or start the game. The client accepts explicit app directories, player name and an optional server. There is no dedicated server option on this path.
 
+## Phone performance
+
+Open **Performance**, pick Saver, Balanced (default) or Quality, then tap **Apply changes**. World resolution scales independently of the interface. Dynamic resolution treats the selected percentage as its minimum. The frame rate is a cap, and the device may run slower. Texture memory is a block texture budget applied at the next resource load. The memory reading shows the extra memory iOS currently makes available to the app.
+
+During setup, ZIP progress counts entries processed. Time spent on large entries varies. Folder installs and verification show the active stage and elapsed time instead.
+
 ## Verification and remaining risks
 
 `cargo test --manifest-path mobile/Cargo.toml --locked --offline` exercises input transitions. `python mobile/tools/check_ui.py --client` checks the project, Swift syntax, archive exports and each ARM64 iOS object. These checks cannot validate Swift types, UIKit startup or GPU rendering. The combined path uses winit 0.30.13's single-window UIKit lifecycle. It starts Horizon before displaying the launcher overlay. Test cold launch duration, surface recreation, focus changes, memory limits and background saves on an iPhone. The iOS entry omits the desktop compiler subprocess and its large guest stack reservation. Wasm guest stack checks remain in place, and mod compatibility is unverified.
