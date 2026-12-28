@@ -223,11 +223,78 @@ enum Panel: String, Identifiable {
     var id: String { rawValue }
 }
 
+private enum ResourceSource: String, Identifiable {
+    case zip, folder
+    var id: String { rawValue }
+}
+
+private struct ResourcePicker: UIViewControllerRepresentable {
+    let source: ResourceSource
+    let finish: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // Files downloads a private copy of an archive. Directories require open-in-place access.
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: source == .zip ? [.zip] : [.folder],
+            asCopy: source == .zip)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let finish: (URL?) -> Void
+        init(_ finish: @escaping (URL?) -> Void) { self.finish = finish }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            finish(urls.first)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            finish(nil)
+        }
+    }
+}
+
 struct Launcher: View {
     @ObservedObject private var client = ClientOverlay.shared
     @State private var chooseResources = false
-    @State private var pickResources = false
-    @State private var zipped = true
+    @State private var picker: ResourceSource?
+    @State private var selection: (url: URL, source: ResourceSource)?
+
+    // Wait for Files to close before presenting progress or a validation error.
+    @MainActor private func importSelection() {
+        guard let selection else { return }
+        self.selection = nil
+        let url = selection.url
+        let archive = selection.source == .zip
+        importing = true
+        preparationText = "Importing \(url.lastPathComponent)…"
+        Task {
+            defer {
+                importing = false
+                preparationText = ""
+            }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    // Only the ZIP picker uses asCopy. Never remove an opened folder.
+                    defer { if archive { try? FileManager.default.removeItem(at: url) } }
+                    try Disk.installResources(url, zipped: archive)
+                    guard Disk.hasClientResources else {
+                        throw ImportFailure("The installed resources failed verification.")
+                    }
+                }.value
+                ready = true
+                store.problem = "26.4 resources installed. Close and reopen RustCraft to start Horizon."
+            } catch {
+                store.problem = "Could not import \(url.lastPathComponent). \(error.localizedDescription)"
+            }
+        }
+    }
     @State private var importing = false
     @State private var preparationText = ""
     @State private var ready = Disk.hasClientResources
@@ -381,29 +448,18 @@ struct Launcher: View {
         }
         .fullScreenCover(isPresented: $practice) { Practice() }
         .confirmationDialog("Set up Horizon 26.4", isPresented: $chooseResources, titleVisibility: .visible) {
-            Button("Import ZIP") { zipped = true; pickResources = true }
-            Button("Open folder") { zipped = false; pickResources = true }
+            Button("Import ZIP") { picker = .zip }
+            Button("Open folder") { picker = .folder }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Select the 26.4 resources ZIP, or go inside the 26.4 folder and tap Open without selecting a file.")
         }
-        .fileImporter(isPresented: $pickResources, allowedContentTypes: zipped ? [.zip] : [.folder]) { result in
-            guard case let .success(folder) = result else {
-                if case let .failure(error) = result { store.problem = error.localizedDescription }
-                return
+        .fullScreenCover(item: $picker, onDismiss: importSelection) { source in
+            ResourcePicker(source: source) { url in
+                selection = url.map { ($0, source) }
+                picker = nil
             }
-            let archive = zipped
-            importing = true
-            Task {
-                defer { importing = false }
-                do {
-                    try await Task.detached(priority: .userInitiated) {
-                        try Disk.installResources(folder, zipped: archive)
-                    }.value
-                    ready = true
-                    store.problem = "26.4 resources installed. Close and reopen RustCraft to start Horizon."
-                } catch { store.problem = error.localizedDescription }
-            }
+            .ignoresSafeArea()
         }
         .alert("RustCraft", isPresented: Binding(get: { store.problem != nil },
                                                set: { if !$0 { store.problem = nil } })) {

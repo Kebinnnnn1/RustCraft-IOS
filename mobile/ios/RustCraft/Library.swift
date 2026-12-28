@@ -79,7 +79,7 @@ enum Disk {
                     return
                 }
                 guard prepared(source) else {
-                    throw ImportFailure("Go inside the 26.4 folder and tap Open. If Files won’t grant access, use Import ZIP.")
+                    throw ImportFailure("Open the prepared 26.4 folder containing horizon-resources.json, assets, data, worldgen, asset-index.json and block-tags.json. Make sure all files are downloaded.")
                 }
                 try fm.copyItem(at: source, to: staging)
             }
