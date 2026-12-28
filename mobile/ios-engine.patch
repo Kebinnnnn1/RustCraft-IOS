@@ -552,7 +552,7 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -598,4 +598,134 @@
+@@ -598,4 +598,143 @@
 
 +#[cfg(target_os = "ios")]
 +impl Game<'_> {
@@ -568,6 +568,7 @@
 +        let Some(window) = self.window.as_ref() else {
 +            return;
 +        };
++        crate::ios_input::update_orientation(window);
 +        let Ok(handle) = window.window_handle() else {
 +            return;
 +        };
@@ -577,6 +578,14 @@
 +        let id = window.id();
 +        let size = window.outer_size();
 +        let device_id = DeviceId::dummy();
++        // A UIKit orientation or focus change can release the internal grab.
++        // Restore it through the engine's normal modal and focus guards.
++        if self.title.is_none() && self.screen == Screen::Playing
++            && self.player.is_some() && !self.captured && self.focused
++            && !crate::ios_input::launcher_visible()
++        {
++            self.capture(true);
++        }
 +        let playing = self.title.is_none() && self.screen == Screen::Playing && self.captured;
 +        let mouse = |game: &mut Self, button, down: bool| {
 +            game.window_event(
@@ -687,7 +696,7 @@
  impl ApplicationHandler for Game<'_> {
      fn resumed(&mut self, event_loop: &ActiveEventLoop) {
          if self.window.is_some() {
-@@ -604,6 +734,7 @@
+@@ -604,6 +743,7 @@
          debug_keys::warm_debug_cpu();
          // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
          let fullscreen = self.settings.fullscreen || self.options.fullscreen;
@@ -695,7 +704,7 @@
          let size = self.options.window_size.map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes =
-@@ -620,10 +751,14 @@
+@@ -620,10 +760,14 @@
          self.unclaimed_window = agent_started && !self.options.offscreen;
          // `--offscreen` renders into a texture: its window would only show white.
          let window_step = startup::step("window.create");
@@ -712,7 +721,7 @@
                  .with_visible(!self.options.offscreen)
                  .with_active(!agent_started),
          ) {
-@@ -652,7 +787,7 @@
+@@ -652,7 +796,7 @@
                  return;
              }
          }
@@ -721,7 +730,7 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -682,7 +817,7 @@
+@@ -682,7 +826,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -730,7 +739,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +825,7 @@
+@@ -690,7 +834,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -739,7 +748,7 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +887,8 @@
+@@ -752,6 +896,8 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -853,7 +862,7 @@
                  .with_visible(!self.options.as_ref().is_some_and(|o| o.offscreen)),
          ) {
              Ok(w) => Arc::new(w),
-@@ -134,6 +139,42 @@
+@@ -134,6 +139,44 @@
              horizon_threads::system_menu::suppress(hwnd);
          }
          drop(window_step);
@@ -888,7 +897,9 @@
 +        )?;
 +        self.receiver = receiver;
 +        self.handle = Some(loader);
-+        self.open_renderer(event_loop, window);
++        self.open_renderer(event_loop, window.clone());
++        window.request_redraw();
++        event_loop.set_control_flow(ControlFlow::Poll);
 +        Ok(())
 +    }
 +
@@ -896,7 +907,7 @@
          // The renderer takes seconds to build and winit's window sits white
          // until the first frame presents, so paint the boot screen on it and
          // keep repainting it as the console's lines arrive; the wgpu frames
-@@ -189,8 +230,6 @@
+@@ -189,8 +232,6 @@
          if let Some(stop) = &boot_paint_stop {
              stop.store(true, std::sync::atomic::Ordering::Relaxed);
          }
@@ -905,7 +916,7 @@
      }
      pub(super) fn window_event(
          &mut self,
-@@ -200,6 +239,26 @@
+@@ -200,6 +241,26 @@
      ) {
          if self.window.as_ref().is_none_or(|w| w.id() != id) {
              return;
@@ -932,14 +943,44 @@
          }
          follow_keymap(&mut event);
          if let Err(error) = self.menu_event(event_loop, event) {
-@@ -316,8 +375,17 @@
+@@ -291,7 +352,11 @@
+             return;
+         }
+         if let Some(w) = &self.window {
+-            if self.options.as_ref().is_some_and(|o| o.offscreen) {
++            // Present bootstrap frames even if UIKit coalesces the first
++            // redraw request during the transition to landscape.
++            if (cfg!(target_os = "ios") && !self.title_drawn && w.has_focus())
++                || self.options.as_ref().is_some_and(|o| o.offscreen)
++            {
+                 self.draw();
+             } else {
+                 w.request_redraw();
+@@ -300,6 +365,16 @@
+         event_loop.set_control_flow(ControlFlow::Poll);
+     }
+     pub(super) fn draw(&mut self) {
++        // winit can coalesce the rotate/resize events while Metal opens.
++        // Reconcile the drawable with the actual window before presenting.
++        #[cfg(target_os = "ios")]
++        if let (Some(window), Some(r)) = (&self.window, &mut self.renderer) {
++            let size = window.outer_size();
++            if size.width == 0 || size.height == 0 { return; }
++            if (r.config.width, r.config.height) != (size.width, size.height) {
++                r.resize(size.width, size.height);
++            }
++        }
+         let Some(size) = self
+             .renderer
+             .as_ref()
+@@ -316,8 +391,17 @@
              self.settings.file.double("panoramaScrollSpeed") as f32,
          );
          if let Some(renderer) = &mut self.renderer {
 -            match renderer.render(&frame) {
 +            let rendered = renderer.render(&frame);
 +            #[cfg(target_os = "ios")]
-+            if !self.shown && matches!(&rendered, Ok(true)) {
++            if matches!(&rendered, Ok(true)) {
 +                crate::ios_input::first_frame();
 +            }
 +            match rendered {
@@ -951,7 +992,7 @@
                      self.title_drawn = true;
                  }
                  Ok(_) => {}
-@@ -425,7 +493,7 @@
+@@ -425,7 +509,7 @@
          let game_ms = game_at.elapsed().as_millis();
          game.renderer = Some(renderer);
          game.apply_first_launch_preset();
@@ -960,13 +1001,14 @@
          game.window = Some(window);
          game.world_renderer_ready = true;
          game.fullscreen = self.fullscreen;
-@@ -489,6 +557,18 @@
+@@ -489,6 +573,19 @@
                  return;
              }
              App::Loading(loading) => {
 +                #[cfg(target_os = "ios")]
 +                if !crate::ios_input::running() {
 +                    let Some(window) = loading.window.clone() else { return };
++                    crate::ios_input::update_orientation(&window);
 +                    if !crate::ios_input::consume_start() {
 +                        event_loop.set_control_flow(ControlFlow::WaitUntil(
 +                            Instant::now() + std::time::Duration::from_millis(80)));
@@ -979,6 +1021,19 @@
                  loading.about_to_wait(event_loop);
                  if loading.error.is_some() {
                      event_loop.exit();
+@@ -511,7 +608,11 @@
+         };
+         match step {
+             Step::Waiting => {}
+-            Step::Ready(game) => *self = App::Ready(game),
++            Step::Ready(game) => {
++                *self = App::Ready(game);
++                #[cfg(target_os = "ios")]
++                event_loop.set_control_flow(ControlFlow::Poll);
++            }
+             Step::Done => event_loop.exit(),
+             Step::Failed(e) => {
+                 if let App::Loading(loading) = self {
 --- a/crates/horizon-client/src/game/runtime/no_resources.rs
 +++ b/crates/horizon-client/src/game/runtime/no_resources.rs
 @@ -106,6 +106,8 @@

@@ -84,6 +84,7 @@ private enum EngineLaunch {
         label.textColor = .white
         label.font = .preferredFont(forTextStyle: .headline)
         let stack = UIStackView(arrangedSubviews: [spinner, label])
+        stack.layer.zPosition = 200
         stack.isUserInteractionEnabled = false
         stack.spacing = 12
         stack.isLayoutMarginsRelativeArrangement = true
@@ -97,6 +98,10 @@ private enum EngineLaunch {
             stack.centerYAnchor.constraint(equalTo: window.centerYAnchor)
         ])
         banner = stack
+    }
+
+    static func loadingResources() {
+        (banner?.arrangedSubviews.last as? UILabel)?.text = "Loading game resources…"
     }
 
     static func firstFrame() {
@@ -160,30 +165,22 @@ enum RustCraftApp {
     static func main() {
         let player = UserDefaults.standard.string(forKey: "player") ?? "Player"
         if Disk.hasClientResources && EngineLaunch.begin() {
-            // Request landscape as soon as the engine window exists, including
-            // menus displayed before the Swift control overlay attaches.
-            let rotation = NotificationCenter.default.addObserver(
-                forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main
-            ) { notification in
-                MainActor.assumeIsolated {
-                    guard let window = notification.object as? UIWindow,
-                          window.windowLevel == .normal else { return }
-                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                    window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
-                }
-            }
             // winit calls UIApplicationMain. No SwiftUI App or second run loop.
             let status = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, phase in
                 MainActor.assumeIsolated {
                     guard let view else {
-                        if phase == 4 { EngineLaunch.firstFrame() } else { EngineLaunch.started() }
+                        switch phase {
+                        case 4: EngineLaunch.loadingResources()
+                        case 5: EngineLaunch.started()
+                        case 6, 7: ClientOverlay.shared.rotate(landscape: phase == 6)
+                        default: break
+                        }
                         return
                     }
                     let parent = Unmanaged<UIView>.fromOpaque(view).takeUnretainedValue()
                     ClientOverlay.shared.attach(parent, phase: phase)
                 }
             }
-            NotificationCenter.default.removeObserver(rotation)
             EngineLaunch.restoreError()
             EngineLaunch.notice = "Horizon returned before opening its window (code \(status)). Check the 26.4 resources."
         }
@@ -210,15 +207,52 @@ private final class ClientOverlay: ObservableObject {
     static let shared = ClientOverlay()
     @Published var playing = false
     @Published var flying = false
+    @Published var loading = false
+    @Published var launcher = true {
+        didSet {
+            guard linked, launcher != oldValue else { return }
+            if launcher { rc_client_input(6, 0, 0, 0) }
+        }
+    }
+    @Published var rotationError = false
+    @Published private(set) var rotating = false
     private var requested = false
 
     func start() {
-        guard linked else { return }
+        guard linked, launcher, !rotating else { return }
+        rotating = true
+        rc_client_input(6, 1, 0, 0)
+    }
+
+    func rotate(landscape: Bool) {
+        guard let window = host?.view.window else { return }
+        window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        let mask: UIInterfaceOrientationMask = landscape ? .landscape : .allButUpsideDown
+        window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+        guard landscape, rotating else { return }
+        // Yield to UIKit before allowing Metal to allocate its first drawable.
+        Task { @MainActor in
+            for _ in 0..<60 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard rotating else { return }
+                let size = window.bounds.size
+                if size.width > size.height && (host?.view.bounds.width ?? 0) > size.height {
+                    rotating = false
+                    beginGame(in: window)
+                    return
+                }
+            }
+            rotating = false
+            rc_client_input(6, 0, 0, 0)
+            rotationError = true
+        }
+    }
+
+    private func beginGame(in window: UIWindow) {
         if requested {
             launcher = false
             return
         }
-        guard let window = host?.view.window else { return }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default)
@@ -228,46 +262,50 @@ private final class ClientOverlay: ObservableObject {
         }
         PhoneProfile.saved.apply()
         requested = true
-        EngineLaunch.showLoading(in: window)
-        // Leave native title touches to winit until the game overlay takes over.
-        host?.view.isHidden = true
+        loading = true
         launcher = false
+        host?.view.isUserInteractionEnabled = false
+        EngineLaunch.showLoading(in: window)
         rc_client_input(5, 0, 0, 0)
-    }
-    @Published var launcher = true {
-        didSet {
-            guard linked, launcher != oldValue else { return }
-            rc_client_input(3, 0, 0, 0)
-            let mask: UIInterfaceOrientationMask = .landscape
-            DispatchQueue.main.async { [weak self] in
-                guard let root = self?.host?.view.window?.rootViewController else { return }
-                root.setNeedsUpdateOfSupportedInterfaceOrientations()
-                root.view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
-            }
-        }
     }
     @Published var linked = false
     private weak var host: UIHostingController<ClientRoot>?
     func attach(_ view: UIView, phase: UInt8) {
-        playing = phase == 1 || phase == 2
-        flying = phase == 2
+        guard let parent = view.window?.rootViewController else { return }
         if phase == 3 {
             EngineLaunch.restoreError()
             try? FileManager.default.removeItem(at: EngineLaunch.log)
         } else {
-            if host?.view.isHidden == true { EngineLaunch.started() }
-            host?.view.isHidden = false
+            EngineLaunch.started()
+            playing = phase == 1 || phase == 2
+            flying = phase == 2
+            loading = false
         }
-        guard host?.view.superview !== view, let parent = view.window?.rootViewController else { return }
         linked = true
-        let controller = UIHostingController(rootView: ClientRoot())
-        parent.addChild(controller)
-        controller.view.backgroundColor = .clear
+        let controller: UIHostingController<ClientRoot>
+        if let existing = host, existing.parent === parent {
+            controller = existing
+        } else {
+            host?.willMove(toParent: nil)
+            host?.view.removeFromSuperview()
+            host?.removeFromParent()
+            controller = UIHostingController(rootView: ClientRoot())
+            parent.addChild(controller)
+            controller.view.backgroundColor = .clear
+            controller.view.isOpaque = false
+            controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(controller.view)
+            controller.didMove(toParent: parent)
+            host = controller
+        }
+        // Metal installs its layer after the launcher. Keep the transparent
+        // controls above it even when a resource reload replaces that layer.
+        if controller.view.superview !== view { view.addSubview(controller.view) }
+        controller.view.layer.zPosition = 100
         controller.view.frame = view.bounds
-        controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(controller.view)
-        controller.didMove(toParent: parent)
-        host = controller
+        controller.view.isUserInteractionEnabled = true
+        view.bringSubviewToFront(controller.view)
+        controller.view.setNeedsLayout()
     }
 }
 
@@ -284,6 +322,8 @@ private struct ClientRoot: View {
                         store.problem = message
                     }
                 }
+            } else if client.loading {
+                Color.clear.allowsHitTesting(false)
             } else if client.playing {
                 Practice(live: true, flying: client.flying)
             } else {
@@ -385,10 +425,10 @@ private struct ResourcePicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // Files downloads a private copy of an archive. Directories require open-in-place access.
+        // Read in place with file coordination, including cloud-backed ZIPs.
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: source == .zip ? [.zip] : [.folder],
-            asCopy: source == .zip)
+            asCopy: false)
         picker.allowsMultipleSelection = false
         picker.delegate = context.coordinator
         return picker
@@ -397,15 +437,17 @@ private struct ResourcePicker: UIViewControllerRepresentable {
     func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let finish: (URL?) -> Void
+        var finish: ((URL?) -> Void)?
         init(_ finish: @escaping (URL?) -> Void) { self.finish = finish }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            finish(urls.first)
+            finish?(urls.first)
+            finish = nil
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            finish(nil)
+            finish?(nil)
+            finish = nil
         }
     }
 }
@@ -414,14 +456,12 @@ struct Launcher: View {
     @ObservedObject private var client = ClientOverlay.shared
     @State private var chooseResources = false
     @State private var picker: ResourceSource?
-    @State private var selection: (url: URL, source: ResourceSource)?
-
-    // Wait for Files to close before presenting progress or a validation error.
-    @MainActor private func importSelection() {
-        guard let selection else { return }
-        self.selection = nil
-        let url = selection.url
-        let archive = selection.source == .zip
+    @MainActor private func importSelection(_ url: URL, source: ResourceSource) {
+        guard !importing else { return }
+        let archive = source == .zip
+        let scoped = url.startAccessingSecurityScopedResource()
+        let idle = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
         let progress = Progress(totalUnitCount: 3)
         stage = progress
         startedAt = Date()
@@ -429,13 +469,13 @@ struct Launcher: View {
         preparationText = "Opening \(url.lastPathComponent)…"
         Task {
             defer {
+                if scoped { url.stopAccessingSecurityScopedResource() }
+                UIApplication.shared.isIdleTimerDisabled = idle
                 importing = false
                 preparationText = ""
             }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    // Only the ZIP picker uses asCopy. Never remove an opened folder.
-                    defer { if archive { try? FileManager.default.removeItem(at: url) } }
                     try Disk.installResources(url, zipped: archive, progress: progress)
                     guard Disk.hasClientResources else {
                         throw ImportFailure("The installed resources failed verification.")
@@ -453,7 +493,6 @@ struct Launcher: View {
     @State private var startedAt = Date()
     @State private var preparationText = ""
     @State private var ready = Disk.hasClientResources
-    @State private var launchOptions = false
     @MainActor private func scheduleLaunch() {
         do {
             try EngineLaunch.request()
@@ -536,12 +575,12 @@ struct Launcher: View {
                                         Button {
                                             if client.linked { client.start() }
                                             else if ready {
-                                                launchOptions = true
+                                                scheduleLaunch()
                                             } else if Preparation.pack != nil {
                                                 Task { await prepare() }
                                             } else { chooseResources = true }
                                         } label: {
-                                            Label(client.linked ? "Start Game" : importing ? "Preparing…" : ready ? "Reopen app" : "Prepare resources",
+                                            Label(client.linked ? (client.rotating ? "Rotating…" : "Start Game") : importing ? "Preparing…" : ready ? "Reopen app" : "Prepare resources",
                                                   systemImage: client.linked ? "play.fill" : "arrow.down.circle.fill")
                                                 .padding(.horizontal, narrow ? 16 : 25).frame(minWidth: portrait ? 224 : nil).frame(height: compact ? 46 : 54)
                                                 .background(LinearGradient(colors: [.ember, Color(red: 0.91, green: 0.255, blue: 0.035)],
@@ -549,7 +588,7 @@ struct Launcher: View {
                                                 .overlay(Capsule().stroke(.white.opacity(0.24)))
                                                 .shadow(color: .ember.opacity(0.23), radius: 15, y: 6)
                                         }
-                                        .disabled(importing)
+                                        .disabled(importing || client.rotating)
                                         Button { practice = true } label: {
                                             Label("Controls", systemImage: "gamecontroller.fill")
                                                 .padding(.horizontal, narrow ? 14 : 21).frame(minWidth: portrait ? 224 : nil).frame(height: compact ? 46 : 54).glass(30)
@@ -625,12 +664,6 @@ struct Launcher: View {
             }
         }
         .fullScreenCover(isPresented: $practice) { Practice() }
-        .confirmationDialog("Horizon 26.4", isPresented: $launchOptions, titleVisibility: .visible) {
-            Button("Open launcher after restart") { scheduleLaunch() }
-            Button("Import ZIP") { picker = .zip }
-            Button("Open folder") { picker = .folder }
-            Button("Cancel", role: .cancel) {}
-        }
         .confirmationDialog("Set up Horizon 26.4", isPresented: $chooseResources, titleVisibility: .visible) {
             Button("Import ZIP") { picker = .zip }
             Button("Open folder") { picker = .folder }
@@ -638,12 +671,18 @@ struct Launcher: View {
         } message: {
             Text("Select the 26.4 resources ZIP, or go inside the 26.4 folder and tap Open without selecting a file.")
         }
-        .fullScreenCover(item: $picker, onDismiss: importSelection) { source in
+        .fullScreenCover(item: $picker) { source in
             ResourcePicker(source: source) { url in
-                selection = url.map { ($0, source) }
+                if let url { importSelection(url, source: source) }
                 picker = nil
             }
             .ignoresSafeArea()
+        }
+        .onChange(of: client.rotationError) { _, failed in
+            if failed {
+                client.rotationError = false
+                store.problem = "Rotate your iPhone sideways and tap Start Game again."
+            }
         }
         .alert("RustCraft", isPresented: Binding(get: { store.problem != nil },
                                                set: { if !$0 { store.problem = nil } })) {

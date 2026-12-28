@@ -62,8 +62,7 @@ enum Disk {
     static var hasClientResources: Bool { prepared(resources) }
 
     static func installResources(_ folder: URL, zipped: Bool, progress: Progress) throws {
-        let scoped = folder.startAccessingSecurityScopedResource()
-        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+        // The picker holds the security scope until this coordinated read finishes.
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let staging = root.appendingPathComponent(".resources-" + UUID().uuidString)

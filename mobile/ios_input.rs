@@ -22,6 +22,9 @@ struct State {
     flying: bool,
     requested: bool,
     running: bool,
+    first_frame: bool,
+    launcher: bool,
+    orientation: Option<bool>,
     queue: Vec<Event>,
 }
 
@@ -76,6 +79,29 @@ impl State {
     }
 }
 
+pub(crate) fn launcher_visible() -> bool {
+    STATE.with_borrow(|s| s.launcher)
+}
+
+fn take_orientation() -> Option<bool> {
+    STATE.with_borrow_mut(|s| s.orientation.take())
+}
+
+// Set the controller mask before UIKit requests geometry, outside the input borrow.
+#[cfg(target_os = "ios")]
+pub(crate) fn update_orientation(window: &winit::window::Window) {
+    use winit::platform::ios::{ValidOrientations, WindowExtIOS};
+    let Some(landscape) = take_orientation() else { return };
+    window.set_valid_orientations(if landscape {
+        ValidOrientations::Landscape
+    } else {
+        ValidOrientations::LandscapeAndPortrait
+    });
+    if let Some(show) = STATE.with_borrow(|s| s.callback) {
+        show(std::ptr::null_mut(), if landscape { 6 } else { 7 });
+    }
+}
+
 pub(crate) fn running() -> bool {
     STATE.with_borrow(|s| s.running)
 }
@@ -98,6 +124,12 @@ pub(crate) fn show_launcher(view: *mut c_void) {
 
 pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
     STATE.with_borrow_mut(|s| {
+        if kind == 6 {
+            s.reset();
+            s.launcher = mask == 0;
+            s.orientation = Some(!s.launcher);
+            return;
+        }
         if kind == 5 {
             s.requested = !s.running;
             return;
@@ -139,13 +171,16 @@ pub(crate) fn screen(mut attributes: winit::window::WindowAttributes) -> winit::
     use winit::platform::ios::{ValidOrientations, WindowAttributesExtIOS};
     attributes.inner_size = None;
     attributes.fullscreen = None;
-    attributes.with_valid_orientations(ValidOrientations::Landscape)
+    attributes.with_valid_orientations(ValidOrientations::LandscapeAndPortrait)
         .with_prefers_status_bar_hidden(true)
 }
 
 #[cfg(target_os = "ios")]
 pub(crate) fn first_frame() {
-    if let Some(show) = STATE.with_borrow(|state| state.callback) {
+    let notify = STATE.with_borrow_mut(|s| {
+        if std::mem::replace(&mut s.first_frame, true) { None } else { s.callback }
+    });
+    if let Some(show) = notify {
         show(std::ptr::null_mut(), 4);
     }
 }
@@ -218,6 +253,19 @@ mod tests {
     fn default_profile_keeps_the_horizon_default_sentinel() {
         configure(0, 60, 6, 128, 1, true);
         assert_eq!(take_profile().unwrap().scale, 0);
+    }
+
+    #[test]
+    fn rotation_is_one_shot_and_does_not_start_the_game() {
+        submit(6, 1, 0., 0.);
+        submit(3, 0, 0., 0.);
+        assert_eq!(take_orientation(), Some(true));
+        assert_eq!(take_orientation(), None);
+        assert!(!launcher_visible());
+        assert!(!consume_start());
+        submit(6, 0, 0., 0.);
+        assert!(launcher_visible());
+        assert_eq!(take_orientation(), Some(false));
     }
 
     #[test]
