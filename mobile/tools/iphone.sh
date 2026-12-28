@@ -32,6 +32,13 @@ case "${1:-}" in
       echo "Unexpected signature on device executable"
       exit 1
     fi
+    # Verify the actual LC_MAIN reservation after linking and signature removal.
+    # The default 1 MiB stack overflowed in loading_screen::App::about_to_wait.
+    stack_bytes="$(xcrun otool -l "$app/RustCraft" | awk '$1 == "stacksize" {print $2}')"
+    if [[ -z "$stack_bytes" ]] || (( stack_bytes < 8388608 )); then
+      echo "Expected at least 8 MiB of main stack, got ${stack_bytes:-no LC_MAIN stack size}" >&2
+      exit 1
+    fi
     ipa="$PWD/RustCraft-26.4-unsigned.ipa"
     (cd "$work" && /usr/bin/zip -qry unsigned.ipa Payload)
     cp "$work/unsigned.ipa" "$ipa"
