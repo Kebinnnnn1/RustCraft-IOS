@@ -39,7 +39,18 @@ private final class LauncherDelegate: UIResponder, UIApplicationDelegate {
 private final class ClientOverlay: ObservableObject {
     static let shared = ClientOverlay()
     @Published var playing = false
-    @Published var launcher = true
+    @Published var launcher = true {
+        didSet {
+            guard linked, launcher != oldValue else { return }
+            rc_client_input(5, launcher ? 0 : 1, 0, 0)
+            let mask: UIInterfaceOrientationMask = launcher ? .allButUpsideDown : .landscape
+            DispatchQueue.main.async { [weak self] in
+                guard let root = self?.host?.view.window?.rootViewController else { return }
+                root.setNeedsUpdateOfSupportedInterfaceOrientations()
+                root.view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+            }
+        }
+    }
     @Published var linked = false
     private weak var host: UIHostingController<ClientRoot>?
     func attach(_ view: UIView, playing: Bool) {
@@ -155,6 +166,8 @@ enum Panel: String, Identifiable {
 struct Launcher: View {
     @ObservedObject private var client = ClientOverlay.shared
     @State private var chooseResources = false
+    @State private var pickResources = false
+    @State private var zipped = true
     @State private var importing = false
     @EnvironmentObject private var store: LibraryStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -168,6 +181,7 @@ struct Launcher: View {
         GeometryReader { proxy in
             let compact = proxy.size.height < 365
             let narrow = proxy.size.width < 620
+            let portrait = proxy.size.height > proxy.size.width
             ZStack {
                 SceneArt()
                 if page != .home { Color.ink.opacity(0.46).ignoresSafeArea() }
@@ -195,16 +209,17 @@ struct Launcher: View {
                         switch page {
                         case .home:
                             HStack {
-                                VStack(alignment: .leading, spacing: compact ? 9 : 15) {
+                                VStack(alignment: portrait ? .center : .leading, spacing: compact ? 9 : 15) {
                                     HStack(spacing: 9) {
                                         Capsule().fill(Color.ember).frame(width: 24, height: 3)
                                         Text("HORIZON  26.4").tracking(2.6).font(.system(size: 12, weight: .bold))
                                     }
                                     Text("RustCraft").tracking(-3)
-                                        .font(.system(size: min(99, proxy.size.height * 0.19), weight: .black, design: .rounded))
+                                        .font(.system(size: min(99, proxy.size.height * 0.19, proxy.size.width * 0.18), weight: .black, design: .rounded))
                                         .minimumScaleFactor(0.6).lineLimit(1)
                                         .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
-                                    HStack(spacing: 12) {
+                                    let actions = portrait ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+                                    actions {
                                         Button {
                                             if client.linked { client.launcher = false }
                                             else if Disk.hasClientResources {
@@ -213,7 +228,7 @@ struct Launcher: View {
                                         } label: {
                                             Label(client.linked ? "Play" : importing ? "Importing…" : "Set up game",
                                                   systemImage: client.linked ? "play.fill" : "folder.fill")
-                                                .padding(.horizontal, narrow ? 16 : 25).frame(height: compact ? 46 : 54)
+                                                .padding(.horizontal, narrow ? 16 : 25).frame(minWidth: portrait ? 224 : nil).frame(height: compact ? 46 : 54)
                                                 .background(LinearGradient(colors: [.ember, Color(red: 0.91, green: 0.255, blue: 0.035)],
                                                                            startPoint: .top, endPoint: .bottom), in: Capsule())
                                                 .overlay(Capsule().stroke(.white.opacity(0.24)))
@@ -222,11 +237,11 @@ struct Launcher: View {
                                         .disabled(importing)
                                         Button { practice = true } label: {
                                             Label("Controls", systemImage: "gamecontroller.fill")
-                                                .padding(.horizontal, narrow ? 14 : 21).frame(height: compact ? 46 : 54).glass(30)
+                                                .padding(.horizontal, narrow ? 14 : 21).frame(minWidth: portrait ? 224 : nil).frame(height: compact ? 46 : 54).glass(30)
                                         }
                                     }.font(.system(size: narrow ? 14 : 16, weight: .bold, design: .rounded))
                                 }.padding(.leading, narrow ? 3 : 18)
-                                Spacer(minLength: 0)
+                                if !portrait { Spacer(minLength: 0) }
                             }
                         case .worlds: FilesPage(worlds: true)
                         case .servers: ServersPage { panel = .server }
@@ -270,14 +285,25 @@ struct Launcher: View {
             }
         }
         .fullScreenCover(isPresented: $practice) { Practice() }
-        .fileImporter(isPresented: $chooseResources, allowedContentTypes: [.folder]) { result in
-            guard case let .success(folder) = result else { return }
+        .confirmationDialog("Set up Horizon 26.4", isPresented: $chooseResources, titleVisibility: .visible) {
+            Button("Import ZIP") { zipped = true; pickResources = true }
+            Button("Open folder") { zipped = false; pickResources = true }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Select the 26.4 resources ZIP, or go inside the 26.4 folder and tap Open without selecting a file.")
+        }
+        .fileImporter(isPresented: $pickResources, allowedContentTypes: zipped ? [.zip] : [.folder]) { result in
+            guard case let .success(folder) = result else {
+                if case let .failure(error) = result { store.problem = error.localizedDescription }
+                return
+            }
+            let archive = zipped
             importing = true
             Task {
                 defer { importing = false }
                 do {
                     try await Task.detached(priority: .userInitiated) {
-                        try Disk.installResources(folder)
+                        try Disk.installResources(folder, zipped: archive)
                     }.value
                     store.problem = "26.4 resources installed. Close and reopen RustCraft to start Horizon."
                 } catch { store.problem = error.localizedDescription }

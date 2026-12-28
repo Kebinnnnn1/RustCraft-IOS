@@ -1,6 +1,6 @@
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -6099,6 +6099,16 @@
+@@ -6099,6 +6099,17 @@
  ]
  
  [[package]]
@@ -11,6 +11,7 @@
 + "horizon-game",
 + "horizon-protocol",
 + "horizon-world",
++ "zip",
 +]
 +
 +[[package]]
@@ -533,7 +534,7 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -593,6 +593,131 @@
+@@ -593,6 +593,139 @@
              self.options.offscreen,
              Instant::now(),
          ));
@@ -544,12 +545,20 @@
 +impl Game<'_> {
 +    fn ios_events(&mut self, event_loop: &ActiveEventLoop) {
 +        use crate::ios_input::{Event, drain};
++        use winit::platform::ios::{ValidOrientations, WindowExtIOS};
 +        use winit::event::{ElementState, MouseButton};
 +        use winit::keyboard::KeyCode;
 +        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 +        let Some(window) = self.window.as_ref() else {
 +            return;
 +        };
++        if let Some(lock) = crate::ios_input::orientation_change() {
++            window.set_valid_orientations(if lock {
++                ValidOrientations::Landscape
++            } else {
++                ValidOrientations::LandscapeAndPortrait
++            });
++        }
 +        let Ok(handle) = window.window_handle() else {
 +            return;
 +        };
@@ -665,7 +674,7 @@
      }
  }
  
-@@ -682,7 +807,7 @@
+@@ -682,7 +815,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -674,7 +683,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +815,7 @@
+@@ -690,7 +823,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -683,7 +692,7 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +877,8 @@
+@@ -752,6 +885,8 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

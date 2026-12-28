@@ -16,7 +16,7 @@ import tree_sitter_swift
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "ios/RustCraft"
 ABI = {"rc_split_input", "rc_world_version", "rc_protocol_version", "rc_region_chunks", "rc_packet_size",
-       "rc_gesture", "rc_validate_client", "rc_run_client", "rc_client_input"}
+       "rc_gesture", "rc_validate_client", "rc_run_client", "rc_client_input", "rc_unpack_resources"}
 
 
 def check_device_archive(archive):
@@ -71,7 +71,9 @@ def check_project(client=False):
     info = plistlib.loads((APP / "Info.plist").read_bytes())
     assert info["NSLocalNetworkUsageDescription"]
     assert "UIApplicationSceneManifest" not in info, "winit owns the single UIKit window"
-    assert len(info["UISupportedInterfaceOrientations"]) == 2
+    assert set(info["UISupportedInterfaceOrientations"]) == {
+        "UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft",
+        "UIInterfaceOrientationLandscapeRight"}
     for path in (APP / "Assets.xcassets").rglob("Contents.json"):
         for asset in json.loads(path.read_text()).get("images", []):
             with Image.open(path.parent / asset["filename"]) as im:

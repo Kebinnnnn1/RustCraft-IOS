@@ -20,6 +20,7 @@ struct State {
     view: Option<(usize, bool)>,
     held: u32,
     queue: Vec<Event>,
+    landscape: Option<bool>,
 }
 
 thread_local! { static STATE: RefCell<State> = RefCell::default(); }
@@ -45,6 +46,11 @@ impl State {
 
 pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
     STATE.with_borrow_mut(|s| {
+        if kind == 5 {
+            s.reset();
+            s.landscape = Some(mask != 0);
+            return;
+        }
         if kind == 3 || !x.is_finite() || !y.is_finite() || s.queue.len() >= 256 {
             s.reset();
             return;
@@ -75,6 +81,10 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
     });
 }
 
+pub(crate) fn orientation_change() -> Option<bool> {
+    STATE.with_borrow_mut(|s| s.landscape.take())
+}
+
 pub(crate) fn drain(view: *mut c_void, playing: bool) -> Vec<Event> {
     let (callback, events) = STATE.with_borrow_mut(|s| {
         let next = Some((view as usize, playing));
@@ -97,6 +107,15 @@ pub(crate) fn drain(view: *mut c_void, playing: bool) -> Vec<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn game_locks_landscape_and_launcher_restores_rotation() {
+        submit(5, 1, 0., 0.);
+        submit(3, 0, 0., 0.);
+        assert_eq!(orientation_change(), Some(true));
+        assert_eq!(orientation_change(), None);
+        submit(5, 0, 0., 0.);
+        assert_eq!(orientation_change(), Some(false));
+    }
     #[test]
     fn quick_taps_wheel_and_cancel() {
         let v = std::ptr::null_mut();

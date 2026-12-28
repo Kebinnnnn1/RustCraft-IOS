@@ -9,6 +9,62 @@ const _: () = assert!(horizon_world::DATA_VERSION == 5136);
 
 type Overlay = extern "C" fn(*mut std::ffi::c_void, bool);
 
+fn unpack_resources(archive: &Path, staging: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs::{self, File};
+    use std::io::{self, Read};
+    use std::path::Component;
+    let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
+    if zip.len() > 100_000 {
+        return Err("Too many entries".into());
+    }
+    fs::create_dir(staging)?;
+    let mut remaining = 4_u64 * 1024 * 1024 * 1024;
+    for index in 0..zip.len() {
+        let entry = zip.by_index(index)?;
+        let path = entry.enclosed_name().ok_or("Invalid path")?;
+        if entry.is_symlink()
+            || path.components().count() > 64
+            || !path.components().all(|c| matches!(c, Component::Normal(_)))
+        {
+            return Err("Unsafe resource entry".into());
+        }
+        if entry.is_dir() || path.starts_with("__MACOSX") {
+            continue;
+        }
+        let size = entry.size();
+        remaining = remaining
+            .checked_sub(size)
+            .ok_or("Unpacked data exceeds limit")?;
+        let target = staging.join(path);
+        fs::create_dir_all(target.parent().ok_or("Missing parent")?)?;
+        let mut dest = File::create_new(target)?;
+        if io::copy(&mut entry.take(size + 1), &mut dest)? != size {
+            return Err("Incomplete resource".into());
+        }
+    }
+    Ok(())
+}
+
+/// # Safety
+/// Both paths are NUL-terminated UTF-8 for this call. The staging directory
+/// must be a fresh child of the app's private import directory.
+#[no_mangle]
+pub unsafe extern "C" fn rc_unpack_resources(
+    archive: *const c_char,
+    staging: *const c_char,
+) -> bool {
+    if archive.is_null() || staging.is_null() {
+        return false;
+    }
+    let (Ok(src), Ok(dst)) = (
+        unsafe { CStr::from_ptr(archive) }.to_str(),
+        unsafe { CStr::from_ptr(staging) }.to_str(),
+    ) else {
+        return false;
+    };
+    unpack_resources(Path::new(src), Path::new(dst)).is_ok()
+}
+
 /// # Safety
 /// Called once on the main thread before UIApplicationMain. The callback must
 /// remain valid for the app lifetime. Paths and player are UTF-8 C strings.
@@ -126,6 +182,26 @@ pub extern "C" fn rc_packet_size(first: u8, second: u8, third: u8, available: u8
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_fixture() {
+        let Some(dir) = std::env::var_os("RC_ZIP_TEST_DIR") else {
+            return;
+        };
+        let dir = Path::new(&dir);
+        assert!(unpack_resources(&dir.join("invalid.zip"), &dir.join("bad")).is_err());
+        assert!(!dir.join("outside").exists());
+        unpack_resources(&dir.join("resources.zip"), &dir.join("good")).unwrap();
+        for entry in [
+            "horizon-resources.json",
+            "data",
+            "assets",
+            "worldgen",
+            "asset-index.json",
+            "block-tags.json",
+        ] {
+            assert!(dir.join("good").join(entry).exists(), "{entry}");
+        }
+    }
     #[test]
     fn packet_framing() {
         assert_eq!(rc_packet_size(128, 1, 0, 1), 0);

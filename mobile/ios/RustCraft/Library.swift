@@ -61,7 +61,7 @@ enum Disk {
     }
     static var hasClientResources: Bool { prepared(resources) }
 
-    static func installResources(_ folder: URL) throws {
+    static func installResources(_ folder: URL, zipped: Bool) throws {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
@@ -72,8 +72,14 @@ enum Disk {
         var copied: Result<Void, Error>?
         NSFileCoordinator().coordinate(readingItemAt: folder, options: [], error: &problem) { source in
             copied = Result {
+                if zipped {
+                    guard rc_unpack_resources(source.path, staging.path) else {
+                        throw ImportFailure("Could not extract the ZIP. Check that it’s downloaded, unencrypted, and you have enough free space.")
+                    }
+                    return
+                }
                 guard prepared(source) else {
-                    throw ImportFailure("Choose the prepared 26.4 folder containing horizon-resources.json.")
+                    throw ImportFailure("Go inside the 26.4 folder and tap Open. If Files won’t grant access, use Import ZIP.")
                 }
                 try fm.copyItem(at: source, to: staging)
             }
@@ -92,11 +98,21 @@ enum Disk {
             }
         }
         if let scanError { throw scanError }
-        guard prepared(staging) else { throw ImportFailure("Incomplete resource folder.") }
-        if fm.fileExists(atPath: resources.path) {
-            _ = try fm.replaceItemAt(resources, withItemAt: staging)
+        let candidate: URL
+        if prepared(staging) {
+            candidate = staging
         } else {
-            try fm.moveItem(at: staging, to: resources)
+            let children = try fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil,
+                                                      options: .skipsHiddenFiles).filter { prepared($0) }
+            guard children.count == 1 else {
+                throw ImportFailure("Choose a ZIP containing one complete 26.4 resource folder with horizon-resources.json.")
+            }
+            candidate = children[0]
+        }
+        if fm.fileExists(atPath: resources.path) {
+            _ = try fm.replaceItemAt(resources, withItemAt: candidate)
+        } else {
+            try fm.moveItem(at: candidate, to: resources)
         }
     }
 
