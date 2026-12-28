@@ -67,6 +67,8 @@ def verify_library(lib, game=False):
 
 def prepare():
     BASE.mkdir(exist_ok=True)
+    # Keep git apply relative to the extracted engine, even inside Actions' checkout.
+    patch_env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(BASE.resolve()))
     if not SOURCE.exists():
         archive = BASE / "dec14.zip"
         with tempfile.TemporaryDirectory(dir=BASE) as temp:
@@ -80,10 +82,11 @@ def prepare():
                 raise ValueError("Unexpected source archive SHA-256")
             shutil.unpack_archive(archive, temp)
             tree = temp / f"horizon-{REV}"
-            subprocess.run(["git", "apply", str(PATCH)], cwd=tree, check=True)
+            subprocess.run(["git", "apply", str(PATCH)], cwd=tree, env=patch_env, check=True)
             tree.rename(SOURCE)
     # A stale or edited staging tree should never silently replace the PC source.
-    subprocess.run(["git", "apply", "--reverse", "--check", str(PATCH)], cwd=SOURCE, check=True)
+    subprocess.run(["git", "apply", "--reverse", "--check", str(PATCH)],
+                   cwd=SOURCE, env=patch_env, check=True)
     def pin(path):
         return json.loads(path.read_text(encoding="utf-8"))["minecraft"]
     if pin(SOURCE / "research-lock.json") != pin(HERE.parent / "engine/research-lock.json"):
