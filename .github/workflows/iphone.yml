@@ -39,8 +39,21 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: ios-26.4-cargo-${{ runner.arch }}-${{ hashFiles('mobile/ios-engine.patch') }}
+      - name: Restore verified device library
+        id: device
+        uses: actions/cache/restore@v4
+        with:
+          path: mobile/target/aarch64-apple-ios/debug/librustcraft_ios.a
+          key: ios17-device-1.100.1-opt1-${{ runner.arch }}-${{ hashFiles('mobile/*.rs', 'mobile/src/**', 'mobile/engine.Cargo.toml', 'mobile/ios-engine.patch', 'mobile/port.py', 'engine/research-lock.json', '.github/workflows/iphone.yml') }}
       - name: Compile pinned Horizon with Metal and Swift bridge
+        if: steps.device.outputs.cache-hit != 'true'
         run: python3 mobile/port.py --with-client
+      - name: Cache verified device library before Xcode packaging
+        if: steps.device.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: mobile/target/aarch64-apple-ios/debug/librustcraft_ios.a
+          key: ${{ steps.device.outputs.cache-primary-key }}
       - name: Link and package unsigned device app
         run: bash mobile/tools/iphone.sh package
       - uses: actions/upload-artifact@v4

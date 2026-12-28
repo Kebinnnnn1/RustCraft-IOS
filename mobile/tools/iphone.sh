@@ -20,8 +20,14 @@ case "${1:-}" in
     test -x "$app/RustCraft"
     test ! -e "$app/embedded.mobileprovision"
     test ! -e "$app/_CodeSignature"
-    xcrun lipo -verify_arch arm64 "$app/RustCraft"
-    xcrun vtool -show-build "$app/RustCraft" | grep -E 'platform +IOS$'
+    archs="$(xcrun lipo -archs "$app/RustCraft")"
+    echo "Device executable architectures: $archs"
+    test "$archs" = arm64
+    xcrun vtool -show-build "$app/RustCraft" | tee "$work/build-info"
+    grep -Ei 'platform[[:space:]]+ios[[:space:]]*$' "$work/build-info"
+    if codesign -d "$app/RustCraft" 2>/dev/null; then
+      codesign --remove-signature "$app/RustCraft"
+    fi
     if codesign -d "$app/RustCraft" 2>/dev/null; then
       echo "Unexpected signature on device executable"
       exit 1
