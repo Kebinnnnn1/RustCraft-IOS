@@ -2,7 +2,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 
-pub type Overlay = extern "C" fn(*mut c_void, bool);
+pub type Overlay = extern "C" fn(*mut c_void, u8);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
@@ -19,6 +19,9 @@ struct State {
     callback: Option<Overlay>,
     view: Option<(usize, bool)>,
     held: u32,
+    flying: bool,
+    requested: bool,
+    running: bool,
     queue: Vec<Event>,
 }
 
@@ -42,7 +45,7 @@ thread_local! {
 
 pub fn configure(scale: u32, fps: u32, chunks: u32, textures: u32, particles: u32, dynamic: bool) {
     PROFILE.set(Some(Performance {
-        scale: scale.clamp(50, 100),
+        scale: if scale == 0 { 0 } else { scale.clamp(50, 100) },
         fps: fps.clamp(30, 120),
         chunks: chunks.clamp(2, 16) as i32,
         textures: if textures == 0 { 0 } else { textures.clamp(64, 256) },
@@ -73,8 +76,32 @@ impl State {
     }
 }
 
+pub(crate) fn running() -> bool {
+    STATE.with_borrow(|s| s.running)
+}
+
+pub(crate) fn consume_start() -> bool {
+    STATE.with_borrow_mut(|s| {
+        if s.running || !s.requested { return false; }
+        s.running = true;
+        s.requested = false;
+        true
+    })
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn show_launcher(view: *mut c_void) {
+    if let Some(show) = STATE.with_borrow(|s| s.callback) {
+        show(view, 3);
+    }
+}
+
 pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
     STATE.with_borrow_mut(|s| {
+        if kind == 5 {
+            s.requested = !s.running;
+            return;
+        }
         if kind == 3 || !x.is_finite() || !y.is_finite() || s.queue.len() >= 256 {
             s.reset();
             return;
@@ -119,7 +146,7 @@ pub(crate) fn screen(mut attributes: winit::window::WindowAttributes) -> winit::
 #[cfg(target_os = "ios")]
 pub(crate) fn first_frame() {
     if let Some(show) = STATE.with_borrow(|state| state.callback) {
-        show(std::ptr::null_mut(), true);
+        show(std::ptr::null_mut(), 4);
     }
 }
 
@@ -127,11 +154,16 @@ pub(crate) fn first_frame() {
 #[cfg(any(test, target_os = "ios"))]
 pub(crate) fn title_ready() {
     if let Some(show) = STATE.with_borrow(|state| state.callback) {
-        show(std::ptr::null_mut(), false);
+        show(std::ptr::null_mut(), 5);
     }
 }
 
-pub(crate) fn drain(view: *mut c_void, playing: bool) -> Vec<Event> {
+#[cfg(test)]
+fn drain(view: *mut c_void, playing: bool) -> Vec<Event> {
+    drain_flight(view, playing, false)
+}
+
+pub(crate) fn drain_flight(view: *mut c_void, playing: bool, flying: bool) -> Vec<Event> {
     let (callback, events) = STATE.with_borrow_mut(|s| {
         let next = Some((view as usize, playing));
         let changed = s.view != next;
@@ -139,13 +171,16 @@ pub(crate) fn drain(view: *mut c_void, playing: bool) -> Vec<Event> {
             s.reset();
             s.view = next;
         }
+        // Flight transitions must not release movement or jump.
+        let notify = changed || s.flying != flying;
+        s.flying = flying;
         (
-            if changed { s.callback } else { None },
+            if notify { s.callback } else { None },
             std::mem::take(&mut s.queue),
         )
     });
     if let Some(show) = callback {
-        show(view, playing);
+        show(view, if flying { 2 } else { u8::from(playing) });
     }
     events
 }
@@ -157,8 +192,8 @@ mod tests {
     fn title_ready_does_not_consume_the_first_overlay_attachment() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        extern "C" fn record(view: *mut c_void, playing: bool) {
-            let bit = if view.is_null() && !playing { 1 } else { 2 };
+        extern "C" fn record(view: *mut c_void, phase: u8) {
+            let bit = if view.is_null() && phase == 5 { 1 } else { 2 };
             CALLS.fetch_or(bit, Ordering::Relaxed);
         }
         register(record);
@@ -179,6 +214,34 @@ mod tests {
         assert_eq!(take_profile(), expected);
         assert_eq!(take_profile(), None);
     }
+    #[test]
+    fn default_profile_keeps_the_horizon_default_sentinel() {
+        configure(0, 60, 6, 128, 1, true);
+        assert_eq!(take_profile().unwrap().scale, 0);
+    }
+
+    #[test]
+    fn launch_requires_one_explicit_start() {
+        assert!(!running());
+        assert!(!consume_start());
+        submit(5, 0, 0., 0.);
+        submit(3, 0, 0., 0.);
+        assert!(consume_start());
+        assert!(running());
+        submit(5, 0, 0., 0.);
+        assert!(!consume_start());
+    }
+
+    #[test]
+    fn flying_preserves_movement_during_descent() {
+        let v = std::ptr::null_mut();
+        drain(v, true);
+        submit(0, 1, 0., 0.);
+        assert_eq!(drain_flight(v, true, true), [Event::Buttons(0, 1)]);
+        submit(0, 129, 0., 0.);
+        assert_eq!(drain_flight(v, true, true), [Event::Buttons(1, 129)]);
+    }
+
     #[test]
     fn quick_taps_wheel_and_cancel() {
         let v = std::ptr::null_mut();

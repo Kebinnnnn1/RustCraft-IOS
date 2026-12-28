@@ -3,10 +3,10 @@
 #include <stdbool.h>
 int32_t rc_protocol_version(void);
 int32_t rc_world_version(void);
-// Null view signals the first rendered frame (true) or interactive title (false).
-typedef void (*RCOverlay)(void *view, bool playing);
+// 0 menu, 1 playing, 2 flying, 3 launcher, 4 first frame, 5 title ready.
+typedef void (*RCOverlay)(void *view, uint8_t phase);
 int32_t rc_run_client(const char *game, const char *resources, const char *player, RCOverlay overlay);
-// 0 split pad, 1 normalized menu pointer, 2 key pulse, 3 release all, 4 wheel
+// 0 split pad, 1 normalized menu pointer, 2 key pulse, 3 release all, 4 wheel, 5 start game
 void rc_client_input(uint32_t kind, uint32_t mask, double x, double y);
 void rc_set_performance(uint32_t scale, uint32_t fps, uint32_t chunks, uint32_t textures, uint32_t particles, bool dynamic);
 int32_t rc_unpack_percent(void);

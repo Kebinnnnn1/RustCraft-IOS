@@ -6,9 +6,10 @@ private struct Pad {
     let action: CGPoint
     let spacing: CGFloat
     let mirrored: Bool
+    let flying: Bool
     var sign: CGFloat { mirrored ? -1 : 1 }
 
-    init(size: CGSize, scale: Double, leftHand: Bool) {
+    init(size: CGSize, scale: Double, leftHand: Bool, flying: Bool = false) {
         let step = min(54 * CGFloat(scale), size.height / 4.8, size.width / 10)
         let near = step * 1.7
         let far = size.width - near
@@ -17,6 +18,7 @@ private struct Pad {
         action = CGPoint(x: leftHand ? near : far, y: y)
         spacing = step
         mirrored = leftHand
+        self.flying = flying
     }
 
     func position(_ key: UInt32) -> CGPoint {
@@ -26,6 +28,7 @@ private struct Pad {
         case 4: return CGPoint(x: move.x - spacing, y: move.y)
         case 8: return CGPoint(x: move.x + spacing, y: move.y)
         case 16: return action
+        case 128 where flying: return CGPoint(x: action.x, y: action.y + spacing)
         case 256: return CGPoint(x: action.x - 1.12 * spacing * sign, y: action.y - spacing)
         default: return move
         }
@@ -35,14 +38,14 @@ private struct Pad {
     static let icons = ["chevron.up", "chevron.down", "chevron.left", "chevron.right",
                         "arrow.up.to.line", "arrow.down.to.line", "figure.run"]
     func hit(_ p: CGPoint) -> UInt32 {
-        for key in [UInt32(16), 256] {
+        for key in (flying ? [UInt32(16), 256, 128] : [UInt32(16), 256]) {
             let c = position(key)
             if hypot(p.x - c.x, p.y - c.y) <= spacing * 0.54 { return key }
         }
         let x = (p.x - move.x) / spacing
         let y = (p.y - move.y) / spacing
         guard abs(x) <= 1.55 && abs(y) <= 1.55 else { return 0 }
-        if abs(x) <= 0.48 && abs(y) <= 0.48 { return 128 }
+        if abs(x) <= 0.48 && abs(y) <= 0.48 { return flying ? 0 : 128 }
         var held: UInt32 = 0
         if x > 0.48 { held |= 8 }
         if x < -0.48 { held |= 4 }
@@ -114,7 +117,7 @@ private final class TouchPlane: UIView {
             } else if let original = held[id] {
                 // Slide between D-pad directions, but do not turn a jump into a
                 // camera gesture or cancel it because the thumb drifted.
-                if original != 16 && original != 256 {
+                if original != 16 && original != 256 && !(pad.flying && original == 128) {
                     let key = pad.hit(p)
                     held[id] = (key == 16 || key == 256) ? 0 : key
                 }
@@ -165,6 +168,7 @@ private struct MultiTouch: UIViewRepresentable {
 
 struct Practice: View {
     var live = false
+    var flying = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @AppStorage("sensitivity") private var sensitivity = 1.0
@@ -187,10 +191,10 @@ struct Practice: View {
                     .ignoresSafeArea().allowsHitTesting(false)
             }
             GeometryReader { proxy in
-                let pad = Pad(size: proxy.size, scale: scale, leftHand: mirrored)
+                let pad = Pad(size: proxy.size, scale: scale, leftHand: mirrored, flying: flying)
                 ForEach(Pad.keys.indices, id: \.self) { i in
                     let key = Pad.keys[i]
-                    Image(systemName: Pad.icons[i]).font(.system(size: pad.spacing * 0.37, weight: .bold))
+                    Image(systemName: flying && key == 128 ? "arrow.down" : Pad.icons[i]).font(.system(size: pad.spacing * 0.37, weight: .bold))
                         .frame(width: pad.spacing * 0.92, height: pad.spacing * 0.92)
                         .background(held & key != 0 ? Color.ember : Color.ink.opacity(opacity),
                                     in: RoundedRectangle(cornerRadius: pad.spacing * 0.26))
@@ -226,7 +230,6 @@ struct Practice: View {
                         Button { rc_client_input(4, 0, 0, -1) } label: {
                             Image(systemName: "chevron.right").frame(width: 44, height: 44).glass(12)
                         }.accessibilityLabel("Next hotbar slot")
-                        Spacer()
                         Button { rc_client_input(2, 1024, 0, 0) } label: {
                             Image(systemName: "shippingbox.fill").frame(width: 44, height: 44).glass(12)
                         }.accessibilityLabel("Inventory")
@@ -243,6 +246,13 @@ struct Practice: View {
                 if !live { Text(result).font(.caption.bold()).padding(10).glass().allowsHitTesting(false) }
             }.padding(10)
         }.buttonStyle(.plain).foregroundStyle(.white).statusBarHidden()
+            .onChange(of: flying) { _, airborne in
+                if !airborne && held & 128 != 0 {
+                    held = 0
+                    gestureID = UUID()
+                    rc_client_input(3, 0, 0, 0)
+                }
+            }
             .onDisappear { if live { rc_client_input(3, 0, 0, 0) } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
                 held = 0
@@ -257,7 +267,7 @@ struct Practice: View {
 struct HorizonMenu: View {
     let launcher: () -> Void
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: .top) {
             GeometryReader { proxy in
                 Color.clear.contentShape(Rectangle()).gesture(
                     DragGesture(minimumDistance: 0)

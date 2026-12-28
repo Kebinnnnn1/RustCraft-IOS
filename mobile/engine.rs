@@ -7,7 +7,7 @@ use std::{ffi::CStr, os::raw::c_char, path::Path};
 const _: () = assert!(horizon_protocol::PROTOCOL_VERSION == 778);
 const _: () = assert!(horizon_world::DATA_VERSION == 5136);
 
-type Overlay = extern "C" fn(*mut std::ffi::c_void, bool);
+type Overlay = extern "C" fn(*mut std::ffi::c_void, u8);
 
 use std::sync::atomic::{AtomicI32, Ordering};
 static UNPACK_PERCENT: AtomicI32 = AtomicI32::new(-1);

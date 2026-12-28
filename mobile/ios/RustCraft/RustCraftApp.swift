@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 import Darwin
 import UniformTypeIdentifiers
 import CryptoKit
@@ -69,7 +70,7 @@ private enum Preparation {
 @MainActor
 private enum EngineLaunch {
     static let ticket = Disk.root.appendingPathComponent(".launch-once")
-    static let log = Disk.root.appendingPathComponent("startup.log")
+    static let log = Disk.root.appendingPathComponent("window-startup.log")
     static var banner: UIStackView?
     static var presented = false
 
@@ -114,7 +115,7 @@ private enum EngineLaunch {
     static func begin() -> Bool {
         let requested = FileManager.default.fileExists(atPath: ticket.path)
         if !requested && FileManager.default.fileExists(atPath: log.path) {
-            notice = "Horizon did not finish starting. Your files are still here."
+            notice = "The launcher did not finish opening. Your files are still here."
             if let file = try? FileHandle(forReadingFrom: log) {
                 defer { try? file.close() }
                 if let end = try? file.seekToEnd() {
@@ -159,7 +160,6 @@ enum RustCraftApp {
     static func main() {
         let player = UserDefaults.standard.string(forKey: "player") ?? "Player"
         if Disk.hasClientResources && EngineLaunch.begin() {
-            PhoneProfile.saved.apply()
             // Request landscape as soon as the engine window exists, including
             // menus displayed before the Swift control overlay attaches.
             let rotation = NotificationCenter.default.addObserver(
@@ -168,20 +168,19 @@ enum RustCraftApp {
                 MainActor.assumeIsolated {
                     guard let window = notification.object as? UIWindow,
                           window.windowLevel == .normal else { return }
-                    EngineLaunch.showLoading(in: window)
                     window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
                     window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
                 }
             }
             // winit calls UIApplicationMain. No SwiftUI App or second run loop.
-            let status = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, playing in
+            let status = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, phase in
                 MainActor.assumeIsolated {
                     guard let view else {
-                        if playing { EngineLaunch.firstFrame() } else { EngineLaunch.started() }
+                        if phase == 4 { EngineLaunch.firstFrame() } else { EngineLaunch.started() }
                         return
                     }
                     let parent = Unmanaged<UIView>.fromOpaque(view).takeUnretainedValue()
-                    ClientOverlay.shared.attach(parent, playing: playing)
+                    ClientOverlay.shared.attach(parent, phase: phase)
                 }
             }
             NotificationCenter.default.removeObserver(rotation)
@@ -210,6 +209,31 @@ private final class LauncherDelegate: UIResponder, UIApplicationDelegate {
 private final class ClientOverlay: ObservableObject {
     static let shared = ClientOverlay()
     @Published var playing = false
+    @Published var flying = false
+    private var requested = false
+
+    func start() {
+        guard linked else { return }
+        if requested {
+            launcher = false
+            return
+        }
+        guard let window = host?.view.window else { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
+        } catch {
+            NSLog("RustCraft audio session: %@", error.localizedDescription)
+        }
+        PhoneProfile.saved.apply()
+        requested = true
+        EngineLaunch.showLoading(in: window)
+        // Leave native title touches to winit until the game overlay takes over.
+        host?.view.isHidden = true
+        launcher = false
+        rc_client_input(5, 0, 0, 0)
+    }
     @Published var launcher = true {
         didSet {
             guard linked, launcher != oldValue else { return }
@@ -224,10 +248,17 @@ private final class ClientOverlay: ObservableObject {
     }
     @Published var linked = false
     private weak var host: UIHostingController<ClientRoot>?
-    func attach(_ view: UIView, playing: Bool) {
-        self.playing = playing
+    func attach(_ view: UIView, phase: UInt8) {
+        playing = phase == 1 || phase == 2
+        flying = phase == 2
+        if phase == 3 {
+            EngineLaunch.restoreError()
+            try? FileManager.default.removeItem(at: EngineLaunch.log)
+        } else {
+            if host?.view.isHidden == true { EngineLaunch.started() }
+            host?.view.isHidden = false
+        }
         guard host?.view.superview !== view, let parent = view.window?.rootViewController else { return }
-        if !linked { EngineLaunch.started() }
         linked = true
         let controller = UIHostingController(rootView: ClientRoot())
         parent.addChild(controller)
@@ -254,7 +285,7 @@ private struct ClientRoot: View {
                     }
                 }
             } else if client.playing {
-                Practice(live: true)
+                Practice(live: true, flying: client.flying)
             } else {
                 HorizonMenu {
                     rc_client_input(3, 0, 0, 0)
@@ -423,12 +454,10 @@ struct Launcher: View {
     @State private var preparationText = ""
     @State private var ready = Disk.hasClientResources
     @State private var launchOptions = false
-    @State private var scheduled = false
     @MainActor private func scheduleLaunch() {
         do {
             try EngineLaunch.request()
-            scheduled = true
-            store.problem = "Resources ready. Close RustCraft from the app switcher and reopen it to start Horizon."
+            store.problem = "Resources ready. Close RustCraft from the app switcher and reopen it once. Choose Start Game or Controls when you’re ready."
         } catch { store.problem = error.localizedDescription }
     }
     @MainActor private func prepare() async {
@@ -505,14 +534,14 @@ struct Launcher: View {
                                     let actions = portrait ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
                                     actions {
                                         Button {
-                                            if client.linked { client.launcher = false }
+                                            if client.linked { client.start() }
                                             else if ready {
                                                 launchOptions = true
                                             } else if Preparation.pack != nil {
                                                 Task { await prepare() }
                                             } else { chooseResources = true }
                                         } label: {
-                                            Label(client.linked ? "Play" : importing ? "Preparing…" : ready ? (scheduled ? "Reopen app" : "Start Horizon") : "Prepare resources",
+                                            Label(client.linked ? "Start Game" : importing ? "Preparing…" : ready ? "Reopen app" : "Prepare resources",
                                                   systemImage: client.linked ? "play.fill" : "arrow.down.circle.fill")
                                                 .padding(.horizontal, narrow ? 16 : 25).frame(minWidth: portrait ? 224 : nil).frame(height: compact ? 46 : 54)
                                                 .background(LinearGradient(colors: [.ember, Color(red: 0.91, green: 0.255, blue: 0.035)],
@@ -597,7 +626,7 @@ struct Launcher: View {
         }
         .fullScreenCover(isPresented: $practice) { Practice() }
         .confirmationDialog("Horizon 26.4", isPresented: $launchOptions, titleVisibility: .visible) {
-            Button("Start on next launch") { scheduleLaunch() }
+            Button("Open launcher after restart") { scheduleLaunch() }
             Button("Import ZIP") { picker = .zip }
             Button("Open folder") { picker = .folder }
             Button("Cancel", role: .cancel) {}

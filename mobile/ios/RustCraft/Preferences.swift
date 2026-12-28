@@ -132,15 +132,16 @@ struct PhoneProfile: Codable, Equatable {
     var dynamic = true
 
     static let saver = PhoneProfile(scale: 50, fps: 30, chunks: 4, textures: 64, particles: 2, dynamic: false)
-    static let balanced = PhoneProfile()
+    static let performance = PhoneProfile()
+    static let horizon = PhoneProfile(scale: 0)
     static let quality = PhoneProfile(scale: 100, fps: 60, chunks: 10, textures: 256, particles: 0, dynamic: false)
     static var saved: PhoneProfile {
         guard let data = UserDefaults.standard.data(forKey: "phoneProfile"),
               let value = try? JSONDecoder().decode(Self.self, from: data),
-              [50, 65, 75, 85, 100].contains(value.scale),
+              [0, 50, 65, 75, 85, 100].contains(value.scale),
               [30, 60, 120].contains(value.fps),
               (2...16).contains(value.chunks), [64, 128, 256].contains(value.textures),
-              (0...2).contains(value.particles) else { return .balanced }
+              (0...2).contains(value.particles) else { return .horizon }
         return value
     }
 
@@ -190,26 +191,32 @@ struct PerformancePage: View {
                         }
                     }.font(.footnote.monospacedDigit())
                 }
-                HStack {
-                    preset("Saver", .saver)
-                    preset("Balanced", .balanced)
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    preset("Max Performance (Saver)", .saver)
+                    preset("Performance", .performance)
+                    preset("Default", .horizon)
                     preset("Quality", .quality)
                 }
-                choices(profile.dynamic ? "Minimum world resolution" : "World resolution", $profile.scale, [50, 65, 75, 85, 100], suffix: "%")
-                Toggle("Dynamic resolution", isOn: $profile.dynamic)
-                Text(profile.dynamic ? "Horizon adjusts the world up to 100% to target your frame rate. Menus stay sharp." : "Lower values reduce the number of pixels drawn in the world.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                choices("Frame rate limit", $profile.fps, [30, 60] + (UIScreen.main.maximumFramesPerSecond >= 120 ? [120] : []), suffix: " FPS")
-                Stepper("Render distance · \(profile.chunks) chunks", value: $profile.chunks, in: 2...16)
-                Text("Particles").font(.subheadline.weight(.semibold))
-                Picker("Particles", selection: $profile.particles) {
-                    Text("All").tag(0)
-                    Text("Reduced").tag(1)
-                    Text("Minimal").tag(2)
-                }.pickerStyle(.segmented)
-                choices("Block texture memory", $profile.textures, [64, 128, 256], suffix: " MiB")
-                Text("Texture changes take effect when resources next load. iOS manages total app memory. Shorter render distances also reduce memory use.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                if profile.scale == 0 {
+                    Text("Uses Horizon’s default resolution, frame rate, render distance, particles and texture budget.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    choices(profile.dynamic ? "Minimum world resolution" : "World resolution", $profile.scale, [50, 65, 75, 85, 100], suffix: "%")
+                    Toggle("Dynamic resolution", isOn: $profile.dynamic)
+                    Text(profile.dynamic ? "Horizon adjusts the world up to 100% to target your frame rate. Menus stay sharp." : "Lower values reduce the number of pixels drawn in the world.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    choices("Frame rate limit", $profile.fps, [30, 60] + (UIScreen.main.maximumFramesPerSecond >= 120 ? [120] : []), suffix: " FPS")
+                    Stepper("Render distance · \(profile.chunks) chunks", value: $profile.chunks, in: 2...16)
+                    Text("Particles").font(.subheadline.weight(.semibold))
+                    Picker("Particles", selection: $profile.particles) {
+                        Text("All").tag(0)
+                        Text("Reduced").tag(1)
+                        Text("Minimal").tag(2)
+                    }.pickerStyle(.segmented)
+                    choices("Block texture memory", $profile.textures, [64, 128, 256], suffix: " MiB")
+                    Text("Texture changes take effect when resources next load. iOS manages total app memory. Shorter render distances also reduce memory use.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Button {
                     do {
                         UserDefaults.standard.set(try JSONEncoder().encode(profile), forKey: "phoneProfile")
@@ -229,8 +236,8 @@ struct PerformancePage: View {
 
     private func preset(_ name: String, _ value: PhoneProfile) -> some View {
         Button { profile = value } label: {
-            Text(name).font(.subheadline.bold()).minimumScaleFactor(0.75).lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 42)
+            Text(name).font(.subheadline.bold()).minimumScaleFactor(0.85).lineLimit(2).multilineTextAlignment(.center)
+                .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 48)
                 .background(profile == value ? Color.ember : .white.opacity(0.12), in: Capsule())
         }
     }
