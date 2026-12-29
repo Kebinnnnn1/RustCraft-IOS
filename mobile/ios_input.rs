@@ -11,7 +11,7 @@ pub enum Event {
     Use,
     Wheel(i8),
     Pointer(f64, f64, bool),
-    Reset,
+    Reset(u32),
 }
 
 #[derive(Default)]
@@ -19,6 +19,7 @@ struct State {
     callback: Option<Overlay>,
     view: Option<(usize, bool)>,
     held: u32,
+    delivered: u32,
     flying: bool,
     requested: bool,
     running: bool,
@@ -77,8 +78,17 @@ impl State {
     fn reset(&mut self) {
         self.queue.clear();
         self.held = 0;
-        self.queue.push(Event::Reset);
+        self.queue.push(Event::Reset(self.delivered));
     }
+}
+
+pub(crate) fn touch_holds(mapping: &str) -> bool {
+    let bit = match mapping {
+        "key.sneak" => 128,
+        "key.sprint" => 256,
+        _ => return false,
+    };
+    STATE.with_borrow(|s| s.delivered & bit != 0)
 }
 
 pub(crate) fn launcher_visible() -> bool {
@@ -142,7 +152,7 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
         }
         match (kind, s.view.map(|v| v.1)) {
             (0, Some(true)) => {
-                s.buttons(mask & 0x1bf);
+                s.buttons(mask & 0x9bf);
                 if x != 0.0 || y != 0.0 {
                     s.queue.push(Event::Look(x, y));
                 }
@@ -211,6 +221,7 @@ pub(crate) fn drain_flight(view: *mut c_void, playing: bool, flying: bool) -> Ve
         // Flight transitions must not release movement or jump.
         let notify = changed || s.flying != flying;
         s.flying = flying;
+        s.delivered = s.held;
         (
             if notify { s.callback } else { None },
             std::mem::take(&mut s.queue),
@@ -313,11 +324,11 @@ mod tests {
         );
         submit(0, 32, 0., 0.);
         submit(0, 32, f64::NAN, 1.);
-        assert_eq!(drain(v, true), [Event::Reset]);
+        assert_eq!(drain(v, true), [Event::Reset(0)]);
         for _ in 0..257 {
             submit(0, 64, 0., 0.);
         }
-        assert_eq!(drain(v, true), [Event::Reset]);
+        assert_eq!(drain(v, true), [Event::Reset(0)]);
     }
     #[test]
     fn transition_discards_stale_clicks_and_releases_holds() {
@@ -336,12 +347,12 @@ mod tests {
             ]
         );
         submit(0, 64, 0., 0.);
-        assert_eq!(drain(v, false), [Event::Reset]);
+        assert_eq!(drain(v, false), [Event::Reset(1)]);
         submit(0, 64, 0., 0.);
         submit(1, 1, 0.5, 1.5);
         assert_eq!(drain(v, false), [Event::Pointer(0.5, 1., true)]);
         submit(3, 0, 0., 0.);
-        assert_eq!(drain(v, false), [Event::Reset]);
+        assert_eq!(drain(v, false), [Event::Reset(0)]);
     }
 }
 
@@ -520,4 +531,40 @@ fn device_caps_combine_with_heat_without_overriding_it() {
     assert_eq!(streaming_budget().0, 48);
     device_memory(8192);
     assert_eq!(streaming_budget().0, 64);
+}
+
+#[test]
+fn touch_use_is_edge_triggered_and_sneak_survives_movement() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    submit(0, 128, 0., 0.);
+    submit(0, 129, 0., 0.);
+    submit(0, 129 | 2048, 0., 0.);
+    submit(0, 129 | 2048, 0., 0.);
+    submit(0, 129, 0., 0.);
+    assert_eq!(drain(v, true), [
+        Event::Buttons(0, 128), Event::Buttons(128, 129),
+        Event::Buttons(129, 2177), Event::Buttons(2177, 129)
+    ]);
+    assert!(touch_holds("key.sneak"));
+    submit(0, 129 | 64, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Use]);
+    submit(0, 0, 0., 0.);
+    submit(3, 0, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Reset(129)]);
+    assert!(!touch_holds("key.sneak"));
+}
+
+#[test]
+fn leaving_game_releases_both_action_buttons_and_sneak() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    let held = 32 | 128 | 2048;
+    submit(0, held, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Buttons(0, held)]);
+    submit(0, held, 2., -3.);
+    assert_eq!(drain(v, true), [Event::Look(2., -3.)]);
+    assert_eq!(drain(v, false), [Event::Reset(held)]);
+    assert!(!touch_holds("key.sneak"));
+    assert_eq!(drain(v, true), [Event::Reset(0)]);
 }

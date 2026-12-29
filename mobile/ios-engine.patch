@@ -122,6 +122,31 @@
  [features]
 --- a/crates/horizon-client-render/src/gfx.rs
 +++ b/crates/horizon-client-render/src/gfx.rs
+@@ -459,9 +459,11 @@
+         paged: &dyn Fn(&mut wgpu::RenderPass<'_>, u32),
+     ) {
+         let (draws, pages) = (self.draws, self.pages);
++        let mut restore_indices = false;
+         let (mut i, end) = (first as usize, (first + count) as usize);
+         while i < end {
+             let (page, index_page) = pages[i];
++            restore_indices = index_page.is_some_and(|p| p != UNSORTED_TRANSLUCENT_INDEX);
+             let run = pages[i..end]
+                 .iter()
+                 .take_while(|&&p| p == (page, index_page))
+@@ -507,10 +509,8 @@
+             }
+             i += run;
+         }
+-        if pages[first as usize..end]
+-            .iter()
+-            .any(|(_, sorted)| sorted.is_some_and(|p| p != UNSORTED_TRANSLUCENT_INDEX))
+-        {
++        // Only the last run can leave a non-default index buffer bound.
++        if restore_indices {
+             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+         }
+     }
 @@ -591,7 +591,7 @@
      match adapter.get_info().backend {
          _ if !multi_draw => 0,
@@ -140,7 +165,37 @@
          let max_side = device.limits().max_texture_dimension_2d;
          let configured = match (&surface, configured) {
              (Some(_), Some(configured)) => Some(configured),
-@@ -6319,6 +6319,17 @@
+@@ -3215,6 +3215,16 @@
+         let pipelines_step = crate::spans::startup::step("renderer.pipelines_textures");
+         let terrain_step = crate::spans::startup::step("renderer.terrain_pipelines");
+         let gpu_timer = timing::GpuTimer::new(&device, &queue);
++        // Only GPU handles cross threads. Keep the surface and window on UIKit.
++        #[cfg(target_os = "ios")]
++        let star_job = {
++            let gpu = device.clone();
++            let cache = reuse.clone();
++            std::thread::Builder::new().name("star-pipelines".into())
++                .stack_size(4 * 1024 * 1024)
++                .spawn(move || stars::Stars::new(&cache.on(&gpu), &gpu, (frame_format, linear_light)))
++                .ok()
++        };
+         let shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
+             label: Some("Horizon terrain"),
+             source: wgpu::ShaderSource::Wgsl(terrain_shader().into()),
+@@ -5304,7 +5314,11 @@
+         let world_post = world_post::Post::new(&device, frame_format);
+         let uploads = upload::Uploads::new(&device);
+         let section_uploads = upload::Uploads::with_chunk(&device, SECTION_UPLOAD_CHUNK);
+-        let stars = stars::Stars::new(&device, (frame_format, linear_light));
++        let make_stars = || stars::Stars::new(&kept, &device, (frame_format, linear_light));
++        #[cfg(target_os = "ios")]
++        let stars = star_job.and_then(|job| job.join().ok()).unwrap_or_else(make_stars);
++        #[cfg(not(target_os = "ios"))]
++        let stars = make_stars();
+         let custom_sky = custom_sky::CustomSky::new(&device, (frame_format, linear_light));
+         let entity_outline = entity_outline::EntityOutline::new(
+             &device,
+@@ -6319,6 +6333,17 @@
              );
          }
      }
@@ -158,7 +213,18 @@
      pub fn section_count(&self) -> usize {
          self.sections.len()
      }
-@@ -16374,6 +16385,7 @@
+@@ -6385,6 +6410,10 @@
+     ) -> Option<bool> {
+         self.occlusion.visible_for_camera(key, camera_section)
+     }
++    pub fn hides_section_span(&self, lo: [i32; 3], hi: [i32; 3], camera: SectionKey) -> bool {
++        self.occlusion.hides_span(lo, hi, camera)
++    }
++
+     /// Section `key`'s quads in, from `mesh`; whether the section has them now, a section
+     /// with no quads counting (there is nothing to draw). False when the arena had no room
+     /// for them: the mesh is gone once the game frees it, so the section is remembered here
+@@ -16374,6 +16403,7 @@
                  backend_order(api, "windows", "aarch64", true),
                  [Backends::default()]
              );
@@ -570,7 +636,7 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -598,5 +598,152 @@
+@@ -598,5 +598,171 @@
 
 +#[cfg(target_os = "ios")]
 +impl Game<'_> {
@@ -643,8 +709,11 @@
 +                    DeviceEvent::MouseMotion { delta: (x, y) },
 +                ),
 +                Event::Use if self.captured => {
-+                    mouse(self, MouseButton::Right, true);
-+                    mouse(self, MouseButton::Right, false);
++                    // Queue one gameplay click for the next simulation tick.
++                    // A tap has no sustained hold and never toggles use.
++                    if self.sleeping.is_none() {
++                        self.mouse_mapping_click(MouseButton::Right);
++                    }
 +                }
 +                Event::Use => {}
 +                Event::Wheel(lines) => self.window_event(
@@ -672,11 +741,12 @@
 +                        mouse(self, MouseButton::Left, down);
 +                    }
 +                }
-+                Event::Buttons(..) | Event::Reset => {
++                Event::Buttons(..) | Event::Reset(_) => {
 +                    let (old, next) = match event {
 +                        Event::Buttons(a, b) => (a, b),
 +                        _ => {
-+                            let mut held = if self.physical_buttons.contains(&MouseButton::Left) {
++                            let Event::Reset(delivered) = event else { unreachable!() };
++                            let mut held = delivered | if self.physical_buttons.contains(&MouseButton::Left) {
 +                                32
 +                            } else {
 +                                0
@@ -689,14 +759,29 @@
 +                            (held, 0)
 +                        }
 +                    };
-+                    if (old ^ next) & 32 != 0 {
-+                        mouse(self, MouseButton::Left, next & 32 != 0);
++                    for (bit, button) in [(32, MouseButton::Left), (2048, MouseButton::Right)] {
++                        if (old ^ next) & bit == 0 { continue; }
++                        let down = next & bit != 0;
++                        if !down && button == MouseButton::Left && self.physical_buttons.contains(&button) {
++                            mouse(self, button, false);
++                        } else if !down || self.captured {
++                            if let Err(error) = self.mouse_mapping(button, down, Source::Pad) {
++                                self.error = Some(error);
++                            }
++                        }
 +                    }
 +                    for (bit, key) in keys {
 +                        if (old ^ next) & bit == 0 {
 +                            continue;
 +                        }
 +                        let down = next & bit != 0;
++                        if bit == 128 || bit == 256 {
++                            // UIKit owns the latch. Never synthesize keyboard modifiers.
++                            let slot = if bit == 128 { 0 } else { 1 };
++                            self.toggles.0[slot].set_down(down, false);
++                            self.sync_toggle(slot);
++                            continue;
++                        }
 +                        if down {
 +                            self.physical_keys.insert(key);
 +                        } else {
@@ -723,7 +808,7 @@
      fn resumed(&mut self, event_loop: &ActiveEventLoop) {
          if self.window.is_some() {
              return;
-@@ -604,6 +751,7 @@
+@@ -604,6 +770,7 @@
          debug_keys::warm_debug_cpu();
          // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
          let fullscreen = self.settings.fullscreen || self.options.fullscreen;
@@ -731,7 +816,7 @@
          let size = self.options.window_size.map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes =
-@@ -620,10 +768,14 @@
+@@ -620,10 +787,14 @@
          self.unclaimed_window = agent_started && !self.options.offscreen;
          // `--offscreen` renders into a texture: its window would only show white.
          let window_step = startup::step("window.create");
@@ -748,7 +833,7 @@
                  .with_visible(!self.options.offscreen)
                  .with_active(!agent_started),
          ) {
-@@ -652,7 +804,7 @@
+@@ -652,7 +823,7 @@
                  return;
              }
          }
@@ -757,7 +842,7 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -682,7 +834,7 @@
+@@ -682,7 +853,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -766,7 +851,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +842,7 @@
+@@ -690,7 +861,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -775,7 +860,7 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +904,8 @@
+@@ -752,6 +923,8 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1351,7 +1436,22 @@
              .receiver
 --- a/crates/horizon-client-render/src/streaming.rs
 +++ b/crates/horizon-client-render/src/streaming.rs
-@@ -648,8 +648,8 @@
+@@ -612,11 +612,13 @@
+         prune_existing: bool,
+         spent: &mut Vec<((i32, i32, i32), SectionMesh)>,
+     ) {
++        // Bulk insertion: heapify once instead of sifting every arrival.
++        let rebuild = uploads.len() >= 16 && uploads.len() > self.meshes.len();
+         let origin_changed = self.origin != Some(origin);
+         if (prune_existing || origin_changed) && !self.meshes.is_empty() {
+             spent.extend(self.meshes.extract_if(|k, _| !loaded(k)));
+         }
+-        if origin_changed {
++        if origin_changed || rebuild {
+             for (key, mesh) in uploads {
+                 if loaded(&key) {
+                     if let Some(old) = self.meshes.insert(key, mesh) {
+@@ -648,8 +650,8 @@
      /// discarding any stale tombstones at the top of the heap.
      pub fn peek_nearest(&mut self) -> Option<((i32, i32, i32), &SectionMesh)> {
          while let Some(&std::cmp::Reverse((_, key))) = self.heap.peek() {
@@ -1362,7 +1462,7 @@
              }
              self.heap.pop();
          }
-@@ -1001,6 +1001,8 @@
+@@ -1001,6 +1003,8 @@
      /// Finished meshes the renderer has not taken yet (the game's pending
      /// uploads): they count against the meshing room as the jobs do.
      pub upload_backlog: usize,
@@ -1371,7 +1471,7 @@
      /// Dimension flags: sky light, Nether face shading.
      pub sky_light: bool,
      pub nether_shading: bool,
-@@ -1694,6 +1696,8 @@
+@@ -1694,6 +1698,8 @@
              mod_tickets: ModTickets::default(),
              paused: false,
              upload_backlog: 0,
@@ -1380,7 +1480,7 @@
              sky_light: true,
              nether_shading: false,
              shader_pack_lighting: false,
-@@ -2883,7 +2887,10 @@
+@@ -2883,7 +2889,10 @@
          // Meshes waiting for upload count too: when uploads fall behind (a
          // low frame rate at a wide distance), meshing on held gigabytes of
          // them until the system swapped.
@@ -1392,7 +1492,7 @@
          // Column by column: skip scanning dirty columns entirely when no mesh
          // room is available or nothing is dirty.
          if room > 0 && !world.dirty_sections.is_empty() {
-@@ -2997,12 +3004,17 @@
+@@ -2997,12 +3006,23 @@
          if world.light_edits.is_empty() {
              return;
          }
@@ -1408,6 +1508,12 @@
 +            .map(|(p, _, _)| p)
              .collect();
 +        positions.dedup();
++        // A burst may edit the same voxel again after other positions.
++        // Keep the first occurrence order for worker scheduling and replay.
++        if positions.len() >= 32 {
++            let mut seen = FxHashSet::default();
++            positions.retain(|&p| seen.insert(p));
++        }
 +        if world.light_edits.capacity() > 16384 {
 +            world.light_edits.shrink_to(1024);
 +        }
@@ -1659,19 +1765,35 @@
                  // Past any world border (or not a number): scans answer.
 --- a/crates/horizon-client-gameplay/src/entity_occlusion.rs
 +++ b/crates/horizon-client-gameplay/src/entity_occlusion.rs
-@@ -278,6 +278,12 @@
+@@ -278,21 +278,13 @@
              return false;
          };
 
+-        for x in min[0]..=max[0] {
+-            for y in min[1]..=max[1] {
+-                for z in min[2]..=max[2] {
+-                    let Some(visible) =
+-                        renderer.section_occlusion_visible((x, y, z), camera_section)
+-                    else {
+-                        return false;
+-                    };
+-                    if visible {
+-                        return false;
+-                    }
+-                }
+-            }
+-        }
+-        true
 +        // Most padded entities fit in one section. Unknown visibility
 +        // still falls through to the conservative per-entity checks.
 +        if min == max {
 +            return renderer.section_occlusion_visible((min[0], min[1], min[2]), camera_section)
 +                == Some(false);
 +        }
-         for x in min[0]..=max[0] {
-             for y in min[1]..=max[1] {
-                 for z in min[2]..=max[2] {
++        renderer.hides_section_span(min, max, camera_section)
+     }
+
+     pub fn hidden(
 --- a/crates/horizon-client-render/src/hud.rs
 +++ b/crates/horizon-client-render/src/hud.rs
 @@ -4454,7 +4454,23 @@
@@ -1685,7 +1807,7 @@
 +        let mut written = 0usize;
 +        for read in 0..runs.len() {
 +            let blend = runs[read].1;
-+            if written > 0 && matches!(blend, Blend::Alpha | Blend::Additive | Blend::Picture(_))
++            if written > 0 && matches!(blend, Blend::Alpha | Blend::Additive | Blend::Picture(_) | Blend::GuiFill(..) | Blend::Invert | Blend::AlphaAdd | Blend::AlphaSubtract)
 +                && runs[written - 1].1 == blend && runs[written - 1].0.end == runs[read].0.start
 +            {
 +                let end = runs[read].0.end;
@@ -1699,3 +1821,201 @@
          let mut at = 0;
          while at < runs.len() {
              let (clip, pass_runs) = hud_pass_runs(&runs[at..]);
+--- a/crates/horizon-client/src/game/interface/play_input.rs
++++ b/crates/horizon-client/src/game/interface/play_input.rs
+@@ -705,6 +705,8 @@
+
+     /// Whether a device holds the key mapping named `mapping` (`key.use`).
+     pub(super) fn input_holds(&self, mapping: &str) -> bool {
++        #[cfg(target_os = "ios")]
++        if crate::ios_input::touch_holds(mapping) { return true; }
+         match &self.input_source {
+             // A scripted run holds only what its script does.
+             Some(_) if self.input_source_muted() => false,
+--- a/crates/horizon-client-render/src/gfx/stars.rs
++++ b/crates/horizon-client-render/src/gfx/stars.rs
+@@ -82,6 +82,7 @@
+ impl Stars {
+     /// The stars onto a frame of `format`, holding linear light when `linear`.
+     pub(super) fn new(
++        kept: &super::reuse::On<'_>,
+         device: &wgpu::Device,
+         (format, linear): (wgpu::TextureFormat, bool),
+     ) -> Self {
+@@ -91,7 +92,7 @@
+             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+             mapped_at_creation: false,
+         });
+-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++        let layout = kept.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+             label: Some("Stars bindings"),
+             entries: &[wgpu::BindGroupLayoutEntry {
+                 binding: 0,
+@@ -112,20 +113,20 @@
+                 resource: uniform.as_entire_binding(),
+             }],
+         });
+-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++        let shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
+             label: Some("Stars shader"),
+             source: wgpu::ShaderSource::Wgsl(
+                 (super::wgsl_prefix::HDR_LIGHT.to_owned() + include_str!("stars.wgsl")).into(),
+             ),
+         });
+-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
++        let pipeline_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+             label: Some("Stars layout"),
+             bind_group_layouts: &[Some(&layout)],
+             ..Default::default()
+         });
+         let attributes = wgpu::vertex_attr_array![0 => Float32x3];
+         let make_pipeline = |label, depth_compare| {
+-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++            kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                 label: Some(label),
+                 layout: Some(&pipeline_layout),
+                 vertex: wgpu::VertexState {
+--- a/crates/horizon-client-render/src/light.rs
++++ b/crates/horizon-client-render/src/light.rs
+@@ -1677,11 +1677,10 @@
+         queues.sources.clear();
+         crate::spans::time("lt_columns", || {
+             for &(x, _, z) in positions {
+-                if queues.sources.contains_key(&(x, z)) {
+-                    continue;
+-                }
++                let std::collections::hash_map::Entry::Vacant(slot) =
++                    queues.sources.entry((x, z)) else { continue };
+                 let source = lowest_sky_source(world, tables, x, z);
+-                queues.sources.insert((x, z), source);
++                slot.insert(source);
+                 let (cx, cz) = (x >> 4, z >> 4);
+                 let col_i = (((z & 15) << 4) | (x & 15)) as usize;
+                 // Cells whose source status changed: non-15 at or above the new
+--- a/crates/horizon-client-render/src/dynamic_resolution.rs
++++ b/crates/horizon-client-render/src/dynamic_resolution.rs
+@@ -118,16 +118,18 @@
+         self.window_ms = 0.0;
+         let timed = if has_gpu {
+             self.frame_times.clear();
+-            std::mem::take(&mut self.gpu)
++            &mut self.gpu
+         } else {
+             self.gpu.clear();
+-            std::mem::take(&mut self.frame_times)
++            &mut self.frame_times
+         };
+         // At or above 100% there is nothing to vary; a change still settling isn't judged yet.
+         if floor >= 100 || self.since_change_ms < active_pace.settle_ms() {
++            timed.clear();
+             return None;
+         }
+         let sample = median(timed);
++        timed.clear();
+         let target = 1000.0 / target_fps.max(1) as f32;
+         let now = self.scale(floor);
+         let next = if sample > target * DOWN_ABOVE && now > floor {
+@@ -152,9 +154,9 @@
+     }
+ }
+
+-fn median(mut values: Vec<f32>) -> f32 {
+-    values.sort_by(f32::total_cmp);
+-    values[values.len() / 2]
++fn median(values: &mut [f32]) -> f32 {
++    let mid = values.len() / 2;
++    *values.select_nth_unstable_by(mid, f32::total_cmp).1
+ }
+
+ #[cfg(test)]
+--- a/crates/horizon-client/src/mobs/seen_grid.rs
++++ b/crates/horizon-client/src/mobs/seen_grid.rs
+@@ -188,6 +188,14 @@
+         let max_cells = (self.cell_of.len().max(self.entries) as i64).max(64);
+         if nx < 1 || nz < 1 || nx.saturating_mul(nz) > max_cells {
+             return false;
++        }
++        // Wide, sparse queries can cover far more grid cells than mobs.
++        // Filter the stored corners in snapshot order, without a merge.
++        if nx * nz > self.cell_of.len() as i64 && !self.cell_of.is_empty() {
++            out.extend(self.cell_of.iter().enumerate().filter_map(|(i, &(x, z))| {
++                (lo.0 <= x && x <= hi.0 && lo.1 <= z && z <= hi.1).then_some(i as u32)
++            }));
++            return true;
+         }
+         let mut slices = [&[][..]; 16];
+         let mut num_slices = 0;
+--- a/crates/horizon-client-render/src/chunk.rs
++++ b/crates/horizon-client-render/src/chunk.rs
+@@ -1092,17 +1092,23 @@
+         {
+             let current_bits = block_state_bits();
+             let map = shared.as_ref();
++            // Reuse consecutive uniform sections even on a cold cache miss.
++            let mut previous = None;
+             for section in sections.drain(..) {
+                 if let Some(k) = uniform_key(&section)
+                     && k.3 == current_bits
+                 {
+-                    if let Some(one) = map.and_then(|m| m.get(&k)) {
++                    if previous == Some(k) {
++                        out.push(Arc::clone(out.last().expect("previous uniform section")));
++                    } else if let Some(one) = map.and_then(|m| m.get(&k)) {
+                         out.push(Arc::clone(one));
+                     } else {
+                         out.push(Arc::new(section));
+                         had_miss = true;
+                     }
++                    previous = Some(k);
+                 } else {
++                    previous = None;
+                     out.push(Arc::new(section));
+                 }
+             }
+--- a/crates/horizon-client-render/src/gfx/occlusion.rs
++++ b/crates/horizon-client-render/src/gfx/occlusion.rs
+@@ -1297,6 +1297,28 @@
+         }
+         Some(graph.contains_bit(key))
+     }
++    // Validate the two extreme corners once. The searched region is a
++    // rectangular prism. Unknown sections must never hide an entity.
++    pub(super) fn hides_span(&self, lo: [i32; 3], hi: [i32; 3], camera: SectionKey) -> bool {
++        let Some(graph) = self.graph.as_ref() else { return false };
++        if graph.from != camera || lo[1] < graph.y0 || hi[1] > graph.sections {
++            return false;
++        }
++        for p in [lo, hi] {
++            if (i64::from(p[0]) - i64::from(camera.0)).abs() > i64::from(graph.radius)
++                || (i64::from(p[2]) - i64::from(camera.2)).abs() > i64::from(graph.radius)
++            { return false; }
++        }
++        for x in lo[0]..=hi[0] {
++            for y in lo[1]..=hi[1] {
++                for z in lo[2]..=hi[2] {
++                    if graph.contains_bit((x, y, z)) { return false; }
++                }
++            }
++        }
++        true
++    }
++
+     /// Changes whenever `contains` may answer differently: a search landed, a
+     /// partial update reached more sections, or the graph went.
+     #[cfg(any(test, debug_assertions))]
+--- a/crates/horizon-threads/src/jobs.rs
++++ b/crates/horizon-threads/src/jobs.rs
+@@ -307,7 +307,12 @@
+ /// render and server threads share with them (they run ahead of the workers:
+ /// [`crate::favour_current`], [`crate::behind_server`]).
+ pub fn default_threads() -> usize {
+-    crate::default_workers()
++    let count = crate::default_workers();
++    // If the OS omits performance-core information, reserve CPU for
++    // UIKit, Metal and simulation. Never raise a smaller system default.
++    #[cfg(target_os = "ios")]
++    let count = count.min((crate::worker_count() / 2).max(1));
++    count
+ }
+
+ /// Size the process's pool before its first use (later calls change

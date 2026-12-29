@@ -674,7 +674,6 @@ struct Launcher: View {
                 .frame(maxWidth: 1250)
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: page)
-            .sensoryFeedback(.selection, trigger: page)
         }
         .buttonStyle(.plain)
         .statusBarHidden()

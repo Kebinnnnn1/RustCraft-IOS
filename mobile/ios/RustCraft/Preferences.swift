@@ -77,20 +77,26 @@ struct Preferences: View {
     @AppStorage("buttonScale") private var scale = 1.0
     @AppStorage("leftHand") private var leftHand = false
     @AppStorage("invertY") private var invert = false
-    @AppStorage("haptics") private var haptics = true
+    @AppStorage("actionButtons") private var actionButtons = false
     var body: some View {
         NavigationStack {
             Form {
                 Section("Split controls") {
                     Toggle("Left-handed layout", isOn: $leftHand)
                     Toggle("Invert vertical look", isOn: $invert)
-                    Toggle("Button haptics", isOn: $haptics)
+                    Picker("Attack and use", selection: $actionButtons) {
+                        Text("Touch screen").tag(false)
+                        Text("Buttons").tag(true)
+                    }.pickerStyle(.segmented)
+                    Text(actionButtons ? "Drag to aim. Use the Attack and Use buttons to mine or place." : "Drag to aim, tap to use or place, and hold to mine.")
+                    Text("Tap the center of the movement pad to toggle Sneak. In flight, hold the down arrow to descend.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     slider("Sensitivity", value: $sensitivity, range: 0.25...2.5)
                     slider("Button size", value: $scale, range: 0.85...1.3)
                     slider("Button opacity", value: $opacity, range: 0.3...1)
                     Button("Restore defaults") {
                         sensitivity = 1; opacity = 0.78; scale = 1
-                        leftHand = false; invert = false; haptics = true
+                        leftHand = false; invert = false; actionButtons = false
                     }
                 }
                 Section("Engine") {
