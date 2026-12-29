@@ -36,7 +36,7 @@
             GENERATE_INFOPLIST_FILE = NO;
             INFOPLIST_FILE = RustCraft/Info.plist;
             LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../target/aarch64-apple-ios/debug");
-            MARKETING_VERSION = 0.1.0;
+            MARKETING_VERSION = 0.2.0;
             OTHER_LDFLAGS = ("$(inherited)", "-lrustcraft_ios", "-Wl,-stack_size,0x800000", "-lSystem", "-framework", "QuartzCore", "-framework", "CoreGraphics", "-framework", "Metal", "-framework", "AudioToolbox", "-framework", "CoreAudio", "-framework", "AVFoundation", "-framework", "Foundation", "-framework", "CoreFoundation", "-lobjc", "-framework", "UIKit", "-liconv", "-lc", "-lm");
             PRODUCT_BUNDLE_IDENTIFIER = com.rustcraft.mobile;
             PRODUCT_NAME = "$(TARGET_NAME)";
@@ -55,7 +55,7 @@
             GENERATE_INFOPLIST_FILE = NO;
             INFOPLIST_FILE = RustCraft/Info.plist;
             LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../target/aarch64-apple-ios/debug");
-            MARKETING_VERSION = 0.1.0;
+            MARKETING_VERSION = 0.2.0;
             OTHER_LDFLAGS = ("$(inherited)", "-lrustcraft_ios", "-Wl,-stack_size,0x800000", "-lSystem", "-framework", "QuartzCore", "-framework", "CoreGraphics", "-framework", "Metal", "-framework", "AudioToolbox", "-framework", "CoreAudio", "-framework", "AVFoundation", "-framework", "Foundation", "-framework", "CoreFoundation", "-lobjc", "-framework", "UIKit", "-liconv", "-lc", "-lm");
             PRODUCT_BUNDLE_IDENTIFIER = com.rustcraft.mobile;
             PRODUCT_NAME = "$(TARGET_NAME)";
