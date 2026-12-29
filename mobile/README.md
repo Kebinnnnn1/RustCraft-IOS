@@ -34,7 +34,24 @@ Settings calls `rc_validate_client`. With the client linked, it checks for `Appl
 
 ## Phone performance
 
-Open **Performance**, pick Max Performance (Saver), Performance, Default or Quality, then tap **Apply changes**. Default restores Horizon’s built-in values for the fields controlled here. World resolution scales independently of the interface. Dynamic resolution treats the selected percentage as its minimum. The frame rate is a cap, and the device may run slower. Texture memory is a block texture budget applied at the next resource load. The memory reading shows the extra memory iOS currently makes available to the app.
+**Use RustCraft performance settings** starts off, including on upgrades. Horizon then loads and saves its own graphics preferences. Switching on applies the saved preset. Choose a different preset and tap **Apply changes** to change it. Default explicitly requests Horizon factory values. Switch off to restore the seven original fields for this session. While the switch is on, edits to those fields inside Horizon are temporary. Earlier builds may already have saved overrides. Texture budgets take effect on the next resource load.
+
+| Preset | World scale | FPS cap | Chunks | Block textures |
+| --- | --- | --- | --- | --- |
+| Max Performance (Saver) | 60–100% | 30 | 5 | 64 MiB |
+| Performance | 80–100% | 60 | 8 | 128 MiB |
+| Default | Horizon | Horizon | Horizon | Horizon |
+| Quality | 100% | 60 | 10 | 256 MiB |
+
+World scaling leaves the interface at display resolution. The engine uses existing culling, section reuse and nearest-first streaming. On iOS, CPU pressure lowers the outstanding mesh budget from at most 64 to 24 sections. Automatic uploads have a tighter time budget while busy. A memory warning releases unused staging buffers. No live terrain or tick is discarded.
+
+**Adapt to device temperature** is independent and off by default. Warm devices reduce queued work. Hot and critical states cap the frame rate at 30 and 20 respectively, with smaller mesh budgets. Cooling removes these temporary caps. At critical temperature pause and let the phone cool.
+
+**Show gameplay diagnostics** displays the latest presented FPS, average FPS over up to 300 gameplay frames, and FPS from the slowest 1% of frame times after 100 samples. The Performance page retains the last sample. GPU time shows a dash without timestamps. Queued uploads count completed section meshes awaiting upload. App footprint and available memory measure different things.
+
+### Device benchmark
+
+Use an identical world copy, route, draw distance, display brightness and starting thermal state on each run. Record the preset, thermal mode, frame times, 1% low, resolution, memory and upload queue. Compare stationary play, travel into new chunks, a crowded area, and 15 minutes of sustained play. Repeat after cooling. On iPhone 12 Pro Max the goals are 60 FPS in ordinary play, 30–60 exploring and a stable 30 in demanding scenes. These are targets pending device measurements. Test disabling overrides across a cold launch with custom Horizon values. Check mounted mobs, dismounting and chunk arrivals while flying.
 
 During setup, ZIP progress counts entries processed. Time spent on large entries varies. Folder installs and verification show the active stage and elapsed time instead.
 

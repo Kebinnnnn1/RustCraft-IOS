@@ -570,10 +570,8 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -596,7 +596,154 @@
-     }
- }
- 
+@@ -598,5 +598,152 @@
+
 +#[cfg(target_os = "ios")]
 +impl Game<'_> {
 +    fn ios_events(&mut self, event_loop: &ActiveEventLoop) {
@@ -1361,7 +1359,7 @@
          if room > 0 && !world.dirty_sections.is_empty() {
 --- a/crates/horizon-client/src/game/runtime/frame_autotune.rs
 +++ b/crates/horizon-client/src/game/runtime/frame_autotune.rs
-@@ -44,6 +44,11 @@
+@@ -44,6 +44,14 @@
      }
      // Dynamic Resolution: gentle while a shader pack runs (its history starts over at each
      // change), quick for Horizon's own renderer.
@@ -1370,6 +1368,43 @@
 +    if gpu_ms.is_none() && cpu_ms >= 1000.0 / g.target_fps.max(1) as f32 {
 +        return;
 +    }
++    let target = g.target_fps;
++    #[cfg(target_os = "ios")]
++    let target = crate::ios_input::frame_limit(target as i32) as u32;
      if g.dynamic_resolution {
          let pace = if r.shader_pack_kind().is_some() {
              Pace::Gentle
+@@ -51,7 +59,7 @@
+             Pace::Quick
+         };
+         if let Some(scale) =
+-            dynamic.observe(gpu_ms, frame_ms, g.resolution_scale, g.target_fps, pace)
++            dynamic.observe(gpu_ms, frame_ms, g.resolution_scale, target, pace)
+         {
+             // Debug only: it changes as often as the scene does, which would flood the log.
+             log::debug!("Horizon: Dynamic Resolution sets the world to {scale}%");
+--- a/crates/horizon-client/src/game/interface/options.rs
++++ b/crates/horizon-client/src/game/interface/options.rs
+@@ -852,6 +852,8 @@
+         } else {
+             limit
+         };
++        #[cfg(target_os = "ios")]
++        let limit = crate::ios_input::frame_limit(limit);
+         // A native mod may only lower it (`native_framerate_limit`).
+         let mut hooked = limit;
+         self.native_framerate_limit(
+@@ -874,7 +876,12 @@
+             return;
+         }
+         let limit = self.framerate_limit();
+-        match self.settings.horizon.pacing {
++        let pacing = self.settings.horizon.pacing;
++        #[cfg(target_os = "ios")]
++        let pacing = if crate::ios_input::frame_limit(60) < 60 {
++            horizon_client::graphics::Pacing::Efficient
++        } else { pacing };
++        match pacing {
+             horizon_client::graphics::Pacing::Precise => {
+                 horizon_client::window::end_frame(&mut self.limiter, limit, &mut self.frame_clock)
+             }

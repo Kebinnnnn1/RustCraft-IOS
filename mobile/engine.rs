@@ -256,3 +256,10 @@ pub unsafe extern "C" fn rc_frame_stats(out: *mut f32) {
     let values = [0f32; 10];
     unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()); }
 }
+
+#[no_mangle]
+pub extern "C" fn rc_thermal(level: u32) {
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    horizon_game::ios_input::thermal(level);
+    let _ = level;
+}

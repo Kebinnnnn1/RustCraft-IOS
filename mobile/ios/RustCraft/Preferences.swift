@@ -155,6 +155,7 @@ struct PerformancePage: View {
     @State private var profile = PhoneProfile.saved
     @State private var saved = PhoneProfile.saved
     @State private var error: String?
+    @AppStorage("adaptiveThermal") private var adaptive = false
     @AppStorage("phoneOverrides") private var enabled = false
     @AppStorage("frameOverlay") private var showStats = false
 
@@ -188,10 +189,13 @@ struct PerformancePage: View {
                         Label("Memory available to app  \(available)", systemImage: "memorychip")
                         Label("Device temperature  \(thermal)", systemImage: "thermometer.medium")
                         if ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= 2 {
-                            Text("Try Saver to reduce heat and battery use.").foregroundStyle(Color.ember)
+                            Text(ProcessInfo.processInfo.thermalState == .critical ? "Pause and let your device cool." : "Try Saver to reduce heat and battery use.").foregroundStyle(Color.ember)
                         }
                     }.font(.footnote.monospacedDigit())
                 }
+                Toggle("Adapt to device temperature", isOn: $adaptive)
+                Text("Reduces chunk work when warm. Limits gameplay to 30 FPS when hot and 20 FPS at critical temperature until the device cools.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Toggle("Show gameplay diagnostics", isOn: $showStats)
                 FrameReadout()
                 Divider()

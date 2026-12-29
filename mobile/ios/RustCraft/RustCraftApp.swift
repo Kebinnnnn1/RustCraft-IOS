@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import AVFoundation
@@ -313,6 +314,13 @@ private final class ClientOverlay: ObservableObject {
 
 private struct ClientRoot: View {
     @AppStorage("frameOverlay") private var showStats = false
+    @AppStorage("adaptiveThermal") private var adaptive = false
+    @State private var heat = ProcessInfo.processInfo.thermalState
+
+    private func updateHeat() {
+        heat = ProcessInfo.processInfo.thermalState
+        rc_thermal(adaptive ? UInt32(heat.rawValue) : 0)
+    }
     @StateObject private var store = LibraryStore()
     @ObservedObject private var client = ClientOverlay.shared
     var body: some View {
@@ -340,6 +348,17 @@ private struct ClientRoot: View {
             }
         }
         .preferredColorScheme(.dark).tint(.ember)
+        .onAppear { updateHeat() }
+        .onChange(of: adaptive) { _, _ in updateHeat() }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
+            .receive(on: RunLoop.main)) { _ in updateHeat() }
+        .overlay(alignment: .bottom) {
+            if adaptive && heat == .critical && !client.launcher {
+                Text("Device too hot · Pause and let it cool")
+                    .font(.caption.bold()).padding(6).background(.black.opacity(0.8))
+                    .allowsHitTesting(false)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             rc_client_input(3, 0, 0, 0)
         }

@@ -17,7 +17,9 @@ jobs:
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_DEV_INCREMENTAL: 'false'
-      CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+      CARGO_PROFILE_DEV_OPT_LEVEL: '2'
+      CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: 'false'
+      CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: 'true'
       CARGO_TARGET_DIR: ${{ github.workspace }}/local-build/cargo-target
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +46,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: mobile/target/aarch64-apple-ios/debug/librustcraft_ios.a
-          key: ios17-device-1.100.1-opt1-${{ runner.arch }}-${{ hashFiles('mobile/*.rs', 'mobile/src/**', 'mobile/engine.Cargo.toml', 'mobile/ios-engine.patch', 'mobile/port.py', 'engine/research-lock.json', '.github/workflows/iphone.yml') }}
+          key: ios17-device-1.100.1-opt2-${{ runner.arch }}-${{ hashFiles('mobile/*.rs', 'mobile/src/**', 'mobile/engine.Cargo.toml', 'mobile/ios-engine.patch', 'mobile/port.py', 'engine/research-lock.json', '.github/workflows/iphone.yml') }}
       - name: Compile pinned Horizon with Metal and Swift bridge
         if: steps.device.outputs.cache-hit != 'true'
         run: python3 mobile/port.py --with-client

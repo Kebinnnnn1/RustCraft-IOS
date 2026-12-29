@@ -16,7 +16,7 @@ import tree_sitter_swift
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "ios/RustCraft"
 ABI = {"rc_split_input", "rc_world_version", "rc_protocol_version", "rc_region_chunks", "rc_packet_size",
-       "rc_gesture", "rc_validate_client", "rc_run_client", "rc_client_input", "rc_unpack_resources", "rc_unpack_percent", "rc_set_performance", "rc_disable_profile", "rc_frame_stats"}
+       "rc_gesture", "rc_validate_client", "rc_run_client", "rc_client_input", "rc_unpack_resources", "rc_unpack_percent", "rc_set_performance", "rc_disable_profile", "rc_frame_stats", "rc_thermal"}
 
 
 def check_device_archive(archive):

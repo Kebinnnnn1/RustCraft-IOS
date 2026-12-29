@@ -58,6 +58,7 @@ pub fn configure(scale: u32, fps: u32, chunks: u32, textures: u32, particles: u3
     }));
 }
 
+#[cfg(test)]
 pub(crate) fn profile() -> Option<Performance> { PROFILE.get() }
 pub(crate) fn take_profile() -> Option<Performance> { PROFILE.replace(None) }
 
@@ -438,7 +439,13 @@ pub(crate) fn observe_load(cpu: f32, fps: u32) {
 // Maximum outstanding sections and time for automatic uploads. The engine
 // always allows the nearest section through, even above the time budget.
 pub(crate) fn streaming_budget() -> (usize, u64) {
-    if LOAD.with_borrow(|load| load.busy) { (24, 850) } else { (64, 2000) }
+    match HEAT.get() {
+        3 => (12, 500),
+        2 => (20, 750),
+        _ if LOAD.with_borrow(|load| load.busy) => (24, 850),
+        1 => (48, 1500),
+        _ => (64, 2000),
+    }
 }
 
 #[test]
@@ -450,5 +457,37 @@ fn streaming_recovers_without_reacting_to_one_hitch() {
     observe_load(4., 60);
     assert_eq!(streaming_budget(), (24, 850));
     for _ in 0..40 { observe_load(6., 60); }
+    assert_eq!(streaming_budget(), (64, 2000));
+}
+
+thread_local! {
+    static HEAT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub fn thermal(level: u32) {
+    HEAT.set(level.min(3));
+}
+
+pub(crate) fn frame_limit(limit: i32) -> i32 {
+    match HEAT.get() {
+        3 => limit.min(20),
+        2 => limit.min(30),
+        _ => limit,
+    }
+}
+
+#[test]
+fn thermal_caps_recover_and_never_raise_a_limit() {
+    thermal(1);
+    assert_eq!(frame_limit(60), 60);
+    assert_eq!(streaming_budget().0, 48);
+    thermal(2);
+    assert_eq!(frame_limit(60), 30);
+    assert_eq!(frame_limit(15), 15);
+    thermal(3);
+    assert_eq!(frame_limit(60), 20);
+    assert_eq!(streaming_budget(), (12, 500));
+    thermal(0);
+    assert_eq!(frame_limit(60), 60);
     assert_eq!(streaming_budget(), (64, 2000));
 }
