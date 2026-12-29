@@ -62,3 +62,15 @@ During setup, ZIP progress counts entries processed. Time spent on large entries
 `cargo test --manifest-path mobile/Cargo.toml --locked --offline` exercises input transitions. `python mobile/tools/check_ui.py --client` checks the project, Swift syntax, archive exports and each ARM64 iOS object. These checks cannot validate Swift types, UIKit startup or GPU rendering. The combined path uses winit 0.30.13's single-window UIKit lifecycle. The window opens before the resource loader starts. Test cold launch duration, surface recreation, focus changes, memory limits and background saves on an iPhone. The iOS entry omits the desktop compiler subprocess and its large guest stack reservation. Wasm guest stack checks remain in place, and mod compatibility is unverified.
 
 Validate the full client and PC interoperability on device before packaging. No IPA or GitHub Actions workflow is part of this step.
+
+### Touch layout and keyboard
+
+Open **Controls → Edit layout** or **Settings → Split controls → Edit layout**.
+Drag a button, or select it by name and tap an empty spot in the landscape preview.
+The slider adjusts the selected button from 60% to 200% of its base size.
+Save commits the layout on this device. Cancel discards edits, including resets.
+Attack and Use appear in Buttons mode. Descend replaces Sneak in flight.
+Overlapping buttons can cover one another, so use the picker to separate them.
+
+In Add server and Player profile, tap Done above the keyboard or drag the form
+to dismiss the keyboard without saving or losing the draft.

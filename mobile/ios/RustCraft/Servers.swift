@@ -3,6 +3,7 @@ import Network
 
 struct AddServer: View {
     @EnvironmentObject private var store: LibraryStore
+    @FocusState private var field: String?
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var host = ""
@@ -16,13 +17,20 @@ struct AddServer: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Server name (optional)", text: $name)
+                    TextField("Server name (optional)", text: $name).focused($field, equals: "name")
                     TextField("Hostname or IP address", text: $host).textInputAutocapitalization(.never)
-                        .autocorrectionDisabled().keyboardType(.URL)
-                    TextField("Port", text: $port).keyboardType(.numberPad)
+                        .autocorrectionDisabled().keyboardType(.URL).focused($field, equals: "host")
+                    TextField("Port", text: $port).keyboardType(.numberPad).focused($field, equals: "port")
                 } footer: { Text("Enter the port separately. You can check server status before joining is available.") }
             }.navigationTitle("Add server").navigationBarTitleDisplayMode(.inline)
+                .scrollDismissesKeyboard(.interactively)
+                .submitLabel(.done)
+                .onSubmit { field = nil }
                 .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { field = nil }
+                    }
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") {

@@ -30,6 +30,7 @@ struct Avatar: View {
 
 struct Profile: View {
     @EnvironmentObject private var store: LibraryStore
+    @FocusState private var field: String?
     @Environment(\.dismiss) private var dismiss
     @AppStorage("player") private var name = "Player"
     @State private var draft = ""
@@ -43,7 +44,7 @@ struct Profile: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Player name", text: $draft).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Player name", text: $draft).focused($field, equals: "player").textInputAutocapitalization(.never).autocorrectionDisabled()
                 } footer: { Text("Local profile • 1–16 letters, digits or underscores.") }
                 Section("Avatar") {
                     Picker("Skin", selection: $skin) {
@@ -58,7 +59,14 @@ struct Profile: View {
                 }
             }
             .navigationTitle("Player profile").navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
+            .submitLabel(.done)
+            .onSubmit { field = nil }
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { field = nil }
+                }
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { name = draft; store.selectedSkin = skin; dismiss() }.disabled(!valid)
@@ -74,6 +82,8 @@ struct Preferences: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("sensitivity") private var sensitivity = 1.0
     @AppStorage("opacity") private var opacity = 0.78
+    @State private var editingLayout = false
+    @AppStorage("controlLayout") private var layout = Data()
     @AppStorage("buttonScale") private var scale = 1.0
     @AppStorage("leftHand") private var leftHand = false
     @AppStorage("invertY") private var invert = false
@@ -82,6 +92,8 @@ struct Preferences: View {
         NavigationStack {
             Form {
                 Section("Split controls") {
+                    Button("Edit layout") { editingLayout = true }
+                        .fullScreenCover(isPresented: $editingLayout) { LayoutEditor() }
                     Toggle("Left-handed layout", isOn: $leftHand)
                     Toggle("Invert vertical look", isOn: $invert)
                     Picker("Attack and use", selection: $actionButtons) {
@@ -89,12 +101,13 @@ struct Preferences: View {
                         Text("Buttons").tag(true)
                     }.pickerStyle(.segmented)
                     Text(actionButtons ? "Drag to aim. Use the Attack and Use buttons to mine or place." : "Drag to aim, tap to use or place, and hold to mine.")
-                    Text("Tap the center of the movement pad to toggle Sneak. In flight, hold the down arrow to descend.")
+                    Text("Tap the Sneak button to toggle Sneak. In flight, hold the down arrow to descend.")
                         .font(.footnote).foregroundStyle(.secondary)
                     slider("Sensitivity", value: $sensitivity, range: 0.25...2.5)
                     slider("Button size", value: $scale, range: 0.85...1.3)
                     slider("Button opacity", value: $opacity, range: 0.3...1)
                     Button("Restore defaults") {
+                        layout = Data()
                         sensitivity = 1; opacity = 0.78; scale = 1
                         leftHand = false; invert = false; actionButtons = false
                     }
