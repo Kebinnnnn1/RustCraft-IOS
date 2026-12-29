@@ -263,3 +263,10 @@ pub extern "C" fn rc_thermal(level: u32) {
     horizon_game::ios_input::thermal(level);
     let _ = level;
 }
+
+#[no_mangle]
+pub extern "C" fn rc_device_memory(mib: u32) {
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    horizon_game::ios_input::device_memory(mib);
+    let _ = mib;
+}

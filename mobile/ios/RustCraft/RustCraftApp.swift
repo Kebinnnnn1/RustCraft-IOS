@@ -261,6 +261,7 @@ private final class ClientOverlay: ObservableObject {
         } catch {
             NSLog("RustCraft audio session: %@", error.localizedDescription)
         }
+        rc_device_memory(UInt32(clamping: ProcessInfo.processInfo.physicalMemory / 1048576))
         if UserDefaults.standard.bool(forKey: "phoneOverrides") {
             PhoneProfile.saved.apply()
         }

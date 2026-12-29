@@ -1307,6 +1307,30 @@
                  let started = Instant::now();
                  let upload_span = horizon_client::spans::guard("upload_queue");
                  while !pending.is_empty() {
+@@ -588,14 +595,15 @@
+                     {
+                         break;
+                     }
+-                    let Some((_, mesh)) = pending.peek_nearest() else {
+-                        break;
+-                    };
+-                    let size = horizon_client::streaming::upload_mesh_bytes(mesh);
+-                    if budget > 0 && bytes > 0 && bytes + size > budget {
+-                        break;
+-                    }
+-                    let (key, mesh) = pending.pop_nearest().expect("checked above");
++                    // Automatic time budgets need neither a heap peek nor
++                    // byte accounting for every section in the batch.
++                    let size = if budget > 0 {
++                        let Some((_, mesh)) = pending.peek_nearest() else { break };
++                        let size = horizon_client::streaming::upload_mesh_bytes(mesh);
++                        if bytes > 0 && bytes + size > budget { break; }
++                        size
++                    } else { 0 };
++                    let Some((key, mesh)) = pending.pop_nearest() else { break };
+                     renderer.upload(key, &mesh);
+                     spent.push((key, mesh));
+                     count += 1;
 --- a/crates/horizon-client-render/src/gfx/upload.rs
 +++ b/crates/horizon-client-render/src/gfx/upload.rs
 @@ -169,6 +169,15 @@
@@ -1327,6 +1351,17 @@
              .receiver
 --- a/crates/horizon-client-render/src/streaming.rs
 +++ b/crates/horizon-client-render/src/streaming.rs
+@@ -648,8 +648,8 @@
+     /// discarding any stale tombstones at the top of the heap.
+     pub fn peek_nearest(&mut self) -> Option<((i32, i32, i32), &SectionMesh)> {
+         while let Some(&std::cmp::Reverse((_, key))) = self.heap.peek() {
+-            if self.meshes.contains_key(&key) {
+-                return self.meshes.get(&key).map(|mesh| (key, mesh));
++            if let Some(mesh) = self.meshes.get(&key) {
++                return Some((key, mesh));
+             }
+             self.heap.pop();
+         }
 @@ -1001,6 +1001,8 @@
      /// Finished meshes the renderer has not taken yet (the game's pending
      /// uploads): they count against the meshing room as the jobs do.
@@ -1357,6 +1392,28 @@
          // Column by column: skip scanning dirty columns entirely when no mesh
          // room is available or nothing is dirty.
          if room > 0 && !world.dirty_sections.is_empty() {
+@@ -2997,12 +3004,17 @@
+         if world.light_edits.is_empty() {
+             return;
+         }
+-        let edits = std::mem::take(&mut world.light_edits);
+-        let positions: Vec<(i32, i32, i32)> = edits
+-            .iter()
++        // Keep the edit buffer for the next tick. Relighting reads final
++        // block states, so adjacent repeats need just one propagation seed.
++        let mut positions: Vec<(i32, i32, i32)> = world.light_edits
++            .drain(..)
+             .filter(|(_, old, new)| self.light_tables.differs(*old, *new))
+-            .map(|(p, _, _)| *p)
++            .map(|(p, _, _)| p)
+             .collect();
++        positions.dedup();
++        if world.light_edits.capacity() > 16384 {
++            world.light_edits.shrink_to(1024);
++        }
+         if positions.is_empty() {
+             return;
+         }
 --- a/crates/horizon-client/src/game/runtime/frame_autotune.rs
 +++ b/crates/horizon-client/src/game/runtime/frame_autotune.rs
 @@ -44,6 +44,14 @@
@@ -1408,3 +1465,237 @@
              horizon_client::graphics::Pacing::Precise => {
                  horizon_client::window::end_frame(&mut self.limiter, limit, &mut self.frame_clock)
              }
+--- a/crates/horizon-client-render/src/gfx/custom_sky.rs
++++ b/crates/horizon-client-render/src/gfx/custom_sky.rs
+@@ -46,6 +46,10 @@
+
+ pub(super) struct CustomSky {
+     pipelines: Vec<wgpu::RenderPipeline>,
++    #[cfg(target_os = "ios")]
++    target: (wgpu::TextureFormat, bool),
++    #[cfg(target_os = "ios")]
++    compiling: Option<std::thread::JoinHandle<Vec<wgpu::RenderPipeline>>>,
+     /// HORIZON_HDR_DEBUG on the float frame: the layers' light turns grey, as the sky's does.
+     written_debug: bool,
+     layout: wgpu::BindGroupLayout,
+@@ -212,6 +216,45 @@
+                 },
+             ],
+         });
++        #[cfg(target_os = "ios")]
++        let pipelines = Vec::new();
++        #[cfg(not(target_os = "ios"))]
++        let pipelines = Self::compile(device, &layout, format, linear);
++        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
++            label: Some("Custom sky"),
++            min_filter: wgpu::FilterMode::Linear,
++            mag_filter: wgpu::FilterMode::Linear,
++            ..Default::default()
++        });
++        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
++            label: Some("Custom sky layers"),
++            size: STRIDE * MAX_DRAWS as u64,
++            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
++            mapped_at_creation: false,
++        });
++        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
++            label: Some("Custom sky box"),
++            contents: bytemuck::cast_slice(&mesh()),
++            usage: wgpu::BufferUsages::VERTEX,
++        });
++        Self {
++            pipelines,
++            #[cfg(target_os = "ios")]
++            target: (format, linear),
++            #[cfg(target_os = "ios")]
++            compiling: None,
++            written_debug: false,
++            layout,
++            sampler,
++            uniform,
++            vertices,
++            groups: Vec::new(),
++            frame: Vec::new(),
++        }
++    }
++
++    fn compile(device: &wgpu::Device, layout: &wgpu::BindGroupLayout,
++               format: wgpu::TextureFormat, linear: bool) -> Vec<wgpu::RenderPipeline> {
+         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+             label: Some("Custom sky shader"),
+             source: wgpu::ShaderSource::Wgsl(
+@@ -220,7 +263,7 @@
+         });
+         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+             label: Some("Custom sky layout"),
+-            bind_group_layouts: &[Some(&layout)],
++            bind_group_layouts: &[Some(layout)],
+             ..Default::default()
+         });
+         let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4];
+@@ -285,33 +328,7 @@
+                 })
+             })
+             .collect();
+-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+-            label: Some("Custom sky"),
+-            min_filter: wgpu::FilterMode::Linear,
+-            mag_filter: wgpu::FilterMode::Linear,
+-            ..Default::default()
+-        });
+-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+-            label: Some("Custom sky layers"),
+-            size: STRIDE * MAX_DRAWS as u64,
+-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+-            mapped_at_creation: false,
+-        });
+-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+-            label: Some("Custom sky box"),
+-            contents: bytemuck::cast_slice(&mesh()),
+-            usage: wgpu::BufferUsages::VERTEX,
+-        });
+-        Self {
+-            pipelines,
+-            written_debug: false,
+-            layout,
+-            sampler,
+-            uniform,
+-            vertices,
+-            groups: Vec::new(),
+-            frame: Vec::new(),
+-        }
++        pipelines
+     }
+
+     /// The pack's layer textures, replacing any before.
+@@ -321,9 +338,27 @@
+         queue: &wgpu::Queue,
+         pack: &dyn SkyLayers,
+     ) {
++        // Most packs have no layers. Compile once per renderer, alongside
++        // texture uploads, using only owned GPU handles on the worker.
++        #[cfg(target_os = "ios")]
++        if !pack.images().is_empty() && self.pipelines.is_empty() && self.compiling.is_none() {
++            let (format, linear) = self.target;
++            let gpu = device.clone();
++            let layout = self.layout.clone();
++            match std::thread::Builder::new().name("sky-pipelines".into())
++                .stack_size(4 * 1024 * 1024)
++                .spawn(move || Self::compile(&gpu, &layout, format, linear))
++            {
++                Ok(job) => self.compiling = Some(job),
++                Err(_) => self.pipelines = Self::compile(device, &self.layout, format, linear),
++            }
++        }
+         let limit = device.limits().max_texture_dimension_2d;
+-        self.groups = pack
+-            .images()
++        // Share identical RGBA textures within a pack. Keys borrow the
++        // source pixels until upload completes, with full equality on hits.
++        let images = pack.images();
++        let mut shared = std::collections::HashMap::<(u32, u32, &[u8]), wgpu::BindGroup>::new();
++        self.groups = images
+             .iter()
+             .map(|image| {
+                 // Too large for this GPU: a 1x1 transparent texel, so the layer draws nothing.
+@@ -337,6 +372,10 @@
+                     );
+                     (1, 1, &[0u8; 4][..])
+                 };
++                let key = (width, height, rgba);
++                if images.len() > 1 && let Some(group) = shared.get(&key) {
++                    return group.clone();
++                }
+                 let texture = device.create_texture_with_data(
+                     queue,
+                     &wgpu::TextureDescriptor {
+@@ -357,7 +396,7 @@
+                     rgba,
+                 );
+                 let view = texture.create_view(&Default::default());
+-                device.create_bind_group(&wgpu::BindGroupDescriptor {
++                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                     label: Some("Custom sky layer"),
+                     layout: &self.layout,
+                     entries: &[
+@@ -378,7 +417,9 @@
+                             resource: wgpu::BindingResource::Sampler(&self.sampler),
+                         },
+                     ],
+-                })
++                });
++                if images.len() > 1 { shared.insert(key, group.clone()); }
++                group
+             })
+             .collect();
+     }
+@@ -396,6 +437,12 @@
+             && globals.hdr_settings[3] > 0.5
+             && globals.hdr_settings[2] > 0.5;
+         self.frame.clear();
++        #[cfg(target_os = "ios")]
++        if !draws.is_empty() && !self.groups.is_empty()
++            && let Some(job) = self.compiling.take()
++        {
++            self.pipelines = job.join().expect("custom sky pipeline compilation failed");
++        }
+         for draw in draws.iter().take(MAX_DRAWS) {
+             if usize::from(draw.image) >= self.groups.len() {
+                 continue;
+--- a/crates/horizon-client/src/game/mobs/natural_spawning.rs
++++ b/crates/horizon-client/src/game/mobs/natural_spawning.rs
+@@ -463,7 +463,11 @@
+     pub(super) fn new(players: &'p [LevelPlayer]) -> Self {
+         let mut cells = horizon_client::fast_hash::FxHashMap::<(i64, i64), Vec<usize>>::default();
+         let mut bounds = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+-        let mut scan = players.len() <= 8;
++        // The linear path never consults the grid or its bounds.
++        if players.len() <= 8 {
++            return Self { players, cells, bounds, scan: true };
++        }
++        let mut scan = false;
+         for (i, p) in players.iter().enumerate().filter(|(_, p)| !p.spectator) {
+             if !(p.position.x.abs() < Self::FAR && p.position.z.abs() < Self::FAR) {
+                 // Past any world border (or not a number): scans answer.
+--- a/crates/horizon-client-gameplay/src/entity_occlusion.rs
++++ b/crates/horizon-client-gameplay/src/entity_occlusion.rs
+@@ -278,6 +278,12 @@
+             return false;
+         };
+
++        // Most padded entities fit in one section. Unknown visibility
++        // still falls through to the conservative per-entity checks.
++        if min == max {
++            return renderer.section_occlusion_visible((min[0], min[1], min[2]), camera_section)
++                == Some(false);
++        }
+         for x in min[0]..=max[0] {
+             for y in min[1]..=max[1] {
+                 for z in min[2]..=max[2] {
+--- a/crates/horizon-client-render/src/hud.rs
++++ b/crates/horizon-client-render/src/hud.rs
+@@ -4454,7 +4454,23 @@
+         } else {
+             attachment_count = 1;
+         }
+-        let runs = batch.runs_in(vertices);
++        let mut runs = batch.runs_in(vertices);
++        // Join only consecutive flat draws inside this blur boundary.
++        // Depth, glint and scissor passes keep their own ordering.
++        let mut written = 0usize;
++        for read in 0..runs.len() {
++            let blend = runs[read].1;
++            if written > 0 && matches!(blend, Blend::Alpha | Blend::Additive | Blend::Picture(_))
++                && runs[written - 1].1 == blend && runs[written - 1].0.end == runs[read].0.start
++            {
++                let end = runs[read].0.end;
++                runs[written - 1].0.end = end;
++            } else {
++                if read != written { runs.swap(read, written); }
++                written += 1;
++            }
++        }
++        runs.truncate(written);
+         let mut at = 0;
+         while at < runs.len() {
+             let (clip, pass_runs) = hud_pass_runs(&runs[at..]);

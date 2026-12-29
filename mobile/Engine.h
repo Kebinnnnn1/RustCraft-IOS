@@ -22,3 +22,4 @@ uint32_t rc_gesture(uint32_t previous, float elapsed, float distance, bool ended
 void rc_disable_profile(void);
 void rc_frame_stats(float *out);
 void rc_thermal(uint32_t level);
+void rc_device_memory(uint32_t mib);

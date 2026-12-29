@@ -43,11 +43,13 @@ Settings calls `rc_validate_client`. With the client linked, it checks for `Appl
 | Default | Horizon | Horizon | Horizon | Horizon |
 | Quality | 100% | 60 | 10 | 256 MiB |
 
-World scaling leaves the interface at display resolution. The engine uses existing culling, section reuse and nearest-first streaming. On iOS, CPU pressure lowers the outstanding mesh budget from at most 64 to 24 sections. Automatic uploads have a tighter time budget while busy. A memory warning releases unused staging buffers. No live terrain or tick is discarded.
+World scaling leaves the interface at display resolution. The engine uses existing culling, section reuse and nearest-first streaming. The normal outstanding mesh budget is 32 sections up to 4 GiB of physical memory, 48 up to 6 GiB and 64 above that. Sustained CPU pressure lowers it to 24 sections. Automatic uploads have a tighter time budget while busy. A memory warning releases unused staging buffers. No live terrain or tick is discarded.
 
 **Adapt to device temperature** is independent and off by default. Warm devices reduce queued work. Hot and critical states cap the frame rate at 30 and 20 respectively, with smaller mesh budgets. Cooling removes these temporary caps. At critical temperature pause and let the phone cool.
 
 **Show gameplay diagnostics** displays the latest presented FPS, average FPS over up to 300 gameplay frames, and FPS from the slowest 1% of frame times after 100 samples. The Performance page retains the last sample. GPU time shows a dash without timestamps. Queued uploads count completed section meshes awaiting upload. App footprint and available memory measure different things.
+
+Custom sky pipelines are compiled once per renderer when a pack supplies layers. The worker overlaps compilation with texture upload. The first sky draw waits if compilation is still running. Identical layer images share a GPU texture. The renderer combines adjacent compatible flat HUD draws while preserving depth passes. Lighting merges consecutive edits at the same block before propagation.
 
 ### Device benchmark
 

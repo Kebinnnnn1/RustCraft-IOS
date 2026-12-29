@@ -439,13 +439,14 @@ pub(crate) fn observe_load(cpu: f32, fps: u32) {
 // Maximum outstanding sections and time for automatic uploads. The engine
 // always allows the nearest section through, even above the time budget.
 pub(crate) fn streaming_budget() -> (usize, u64) {
-    match HEAT.get() {
+    let (sections, micros) = match HEAT.get() {
         3 => (12, 500),
         2 => (20, 750),
         _ if LOAD.with_borrow(|load| load.busy) => (24, 850),
         1 => (48, 1500),
         _ => (64, 2000),
-    }
+    };
+    (sections.min(SECTION_LIMIT.get()), micros)
 }
 
 #[test]
@@ -490,4 +491,33 @@ fn thermal_caps_recover_and_never_raise_a_limit() {
     thermal(0);
     assert_eq!(frame_limit(60), 60);
     assert_eq!(streaming_budget(), (64, 2000));
+}
+
+// Bound outstanding mesh snapshots on phones with less physical RAM.
+// This is independent of the user's render distance and texture preferences.
+thread_local! {
+    static SECTION_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(64) };
+}
+
+pub fn device_memory(mib: u32) {
+    SECTION_LIMIT.set(match mib {
+        0 => 64,
+        1..=4096 => 32,
+        4097..=6144 => 48,
+        _ => 64,
+    });
+}
+
+#[test]
+fn device_caps_combine_with_heat_without_overriding_it() {
+    device_memory(3900);
+    assert_eq!(streaming_budget().0, 32);
+    device_memory(5900);
+    assert_eq!(streaming_budget().0, 48);
+    thermal(3);
+    assert_eq!(streaming_budget().0, 12);
+    thermal(0);
+    assert_eq!(streaming_budget().0, 48);
+    device_memory(8192);
+    assert_eq!(streaming_budget().0, 64);
 }
