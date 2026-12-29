@@ -140,7 +140,19 @@
          let max_side = device.limits().max_texture_dimension_2d;
          let configured = match (&surface, configured) {
              (Some(_), Some(configured)) => Some(configured),
-@@ -16374,6 +16374,7 @@
+@@ -6319,6 +6319,11 @@
+             );
+         }
+     }
++    #[cfg(target_os = "ios")]
++    pub fn phone_world_size(&self) -> [u32; 2] {
++        self.world_post.size().unwrap_or([self.config.width, self.config.height])
++    }
++
+     pub fn section_count(&self) -> usize {
+         self.sections.len()
+     }
+@@ -16374,6 +16379,7 @@
                  backend_order(api, "windows", "aarch64", true),
                  [Backends::default()]
              );
@@ -552,12 +564,15 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -598,4 +598,143 @@
+@@ -598,4 +598,146 @@
 
 +#[cfg(target_os = "ios")]
 +impl Game<'_> {
 +    fn ios_events(&mut self, event_loop: &ActiveEventLoop) {
 +        use crate::ios_input::Event;
++        if crate::ios_input::take_restore() && self.settings.end_phone_override() {
++            self.apply_settings();
++        }
 +        if let Some(profile) = crate::ios_input::take_profile() {
 +            profile.apply(&mut self.settings);
 +            self.apply_settings();
@@ -696,7 +711,7 @@
  impl ApplicationHandler for Game<'_> {
      fn resumed(&mut self, event_loop: &ActiveEventLoop) {
          if self.window.is_some() {
-@@ -604,6 +743,7 @@
+@@ -604,6 +746,7 @@
          debug_keys::warm_debug_cpu();
          // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
          let fullscreen = self.settings.fullscreen || self.options.fullscreen;
@@ -704,7 +719,7 @@
          let size = self.options.window_size.map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes =
-@@ -620,10 +760,14 @@
+@@ -620,10 +763,14 @@
          self.unclaimed_window = agent_started && !self.options.offscreen;
          // `--offscreen` renders into a texture: its window would only show white.
          let window_step = startup::step("window.create");
@@ -721,7 +736,7 @@
                  .with_visible(!self.options.offscreen)
                  .with_active(!agent_started),
          ) {
-@@ -652,7 +796,7 @@
+@@ -652,7 +799,7 @@
                  return;
              }
          }
@@ -730,7 +745,7 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -682,7 +826,7 @@
+@@ -682,7 +829,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -739,7 +754,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +834,7 @@
+@@ -690,7 +837,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -748,7 +763,7 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +896,8 @@
+@@ -752,6 +899,8 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -885,7 +900,7 @@
 +
 +    #[cfg(target_os = "ios")]
 +    fn start_client(&mut self, event_loop: &ActiveEventLoop, window: Arc<Window>) -> Result<()> {
-+        if let Some(profile) = crate::ios_input::profile() {
++        if let Some(profile) = crate::ios_input::take_profile() {
 +            profile.apply(&mut self.settings);
 +        }
 +        self.started = Instant::now();
@@ -1047,7 +1062,20 @@
              .map_err(Into::into)
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
-@@ -13139,3 +13139,28 @@
+@@ -11491,6 +11491,12 @@
+                             let settled =
+                                 self.screen == Screen::Playing && !self.streaming.terrain_loading();
+                             if !exporting && let Some(presented) = presented_elapsed {
++                                #[cfg(target_os = "ios")]
++                                if self.title.is_none() && self.screen == Screen::Playing {
++                                    crate::ios_input::record_frame(ms(presented), ms(cpu),
++                                        r.gpu_times.last().copied(), r.phone_world_size(),
++                                        self.world.chunks.len(), self.pending_uploads.len());
++                                }
+                                 frame_autotune::observe(
+                                     &self.settings.horizon,
+                                     settled,
+@@ -13139,3 +13145,29 @@
          })
          .clone()
  }
@@ -1055,8 +1083,9 @@
 +#[cfg(target_os = "ios")]
 +impl crate::ios_input::Performance {
 +    fn apply(self, settings: &mut Settings) {
++        settings.begin_phone_override();
 +        if self.scale == 0 {
-+            // Reset exactly the six fields controlled by the phone profile.
++            // Reset exactly the seven fields controlled by the phone profile.
 +            let defaults = Settings::default();
 +            settings.horizon.resolution_scale = defaults.horizon.resolution_scale;
 +            settings.horizon.dynamic_resolution = defaults.horizon.dynamic_resolution;
@@ -1120,3 +1149,62 @@
          shown: false,
          ui_at: None,
          title_drawn: false,
+--- a/crates/horizon-client-render/src/settings.rs
++++ b/crates/horizon-client-render/src/settings.rs
+@@ -2,6 +2,38 @@
+ //! encodings (Options.processOptions); lines Horizon does not know are kept.
+ //! The option screens live in `options_ui`.
+ use crate::keybinds::KeyBinds;
++
++#[cfg(target_os = "ios")]
++thread_local! {
++    static PHONE_BASE: std::cell::Cell<Option<[u32; 7]>> = const { std::cell::Cell::new(None) };
++}
++
++#[cfg(target_os = "ios")]
++impl Settings {
++    pub fn begin_phone_override(&self) {
++        if PHONE_BASE.get().is_none() {
++            PHONE_BASE.set(Some([self.horizon.resolution_scale, self.horizon.dynamic_resolution as u32,
++                self.horizon.target_fps, self.max_fps, self.render_distance as u32,
++                self.horizon.texture_budget_mib, self.particles as u32]));
++        }
++    }
++
++    fn restore_phone_fields(&mut self, v: [u32; 7]) {
++        self.horizon.resolution_scale = v[0];
++        self.horizon.dynamic_resolution = v[1] != 0;
++        self.horizon.target_fps = v[2];
++        self.max_fps = v[3];
++        self.render_distance = v[4] as i32;
++        self.horizon.texture_budget_mib = v[5];
++        self.particles = v[6] as u8;
++    }
++
++    pub fn end_phone_override(&mut self) -> bool {
++        let Some(base) = PHONE_BASE.replace(None) else { return false };
++        self.restore_phone_fields(base);
++        true
++    }
++}
+ use crate::options_file::{OptionsFile, V};
+ use horizon_optifine::better_grass::Mode as BetterGrassMode;
+ use horizon_protocol::packets::configuration::ClientInformation;
+@@ -816,6 +848,17 @@
+         self.to_file().serialize()
+     }
+     pub fn save(&self, path: &Path) {
++        // Keep session-only phone overrides out of options.txt and graphics files.
++        #[cfg(target_os = "ios")]
++        if let Some(values) = PHONE_BASE.get() {
++            let mut copy = self.clone();
++            copy.restore_phone_fields(values);
++            return copy.save_preferences(path);
++        }
++        self.save_preferences(path);
++    }
++
++    fn save_preferences(&self, path: &Path) {
+         self.describe_for_crashes();
+         if let Err(e) = fs::write(path, self.serialize()) {
+             log::warn!("Horizon: options.txt is not saved: {e}");

@@ -19,3 +19,5 @@ int32_t rc_region_chunks(const char *path);
 int32_t rc_packet_size(uint8_t first, uint8_t second, uint8_t third, uint8_t available);
 
 uint32_t rc_gesture(uint32_t previous, float elapsed, float distance, bool ended, bool cancelled);
+void rc_disable_profile(void);
+void rc_frame_stats(float *out);

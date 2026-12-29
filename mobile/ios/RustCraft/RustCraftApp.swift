@@ -260,7 +260,9 @@ private final class ClientOverlay: ObservableObject {
         } catch {
             NSLog("RustCraft audio session: %@", error.localizedDescription)
         }
-        PhoneProfile.saved.apply()
+        if UserDefaults.standard.bool(forKey: "phoneOverrides") {
+            PhoneProfile.saved.apply()
+        }
         requested = true
         loading = true
         launcher = false
@@ -310,6 +312,7 @@ private final class ClientOverlay: ObservableObject {
 }
 
 private struct ClientRoot: View {
+    @AppStorage("frameOverlay") private var showStats = false
     @StateObject private var store = LibraryStore()
     @ObservedObject private var client = ClientOverlay.shared
     var body: some View {
@@ -326,6 +329,9 @@ private struct ClientRoot: View {
                 Color.clear.allowsHitTesting(false)
             } else if client.playing {
                 Practice(live: true, flying: client.flying)
+                    .overlay(alignment: .topLeading) {
+                        if showStats { FrameReadout().padding(6) }
+                    }
             } else {
                 HorizonMenu {
                     rc_client_input(3, 0, 0, 0)
@@ -621,7 +627,7 @@ struct Launcher: View {
                         case .worlds: FilesPage(worlds: true)
                         case .servers: ServersPage { panel = .server }
                         case .library: FilesPage(worlds: false)
-                        case .performance: PerformancePage(linked: client.linked)
+                        case .performance: PerformancePage()
                         }
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).id(page)
                     HStack(spacing: 3) {

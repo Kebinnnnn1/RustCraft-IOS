@@ -47,6 +47,7 @@ thread_local! {
 }
 
 pub fn configure(scale: u32, fps: u32, chunks: u32, textures: u32, particles: u32, dynamic: bool) {
+    RESTORE.set(false);
     PROFILE.set(Some(Performance {
         scale: if scale == 0 { 0 } else { scale.clamp(50, 100) },
         fps: fps.clamp(30, 120),
@@ -341,4 +342,69 @@ mod tests {
         submit(3, 0, 0., 0.);
         assert_eq!(drain(v, false), [Event::Reset]);
     }
+}
+
+// Only the event loop writes samples. Sort a copy only when the UI reads them.
+#[derive(Default)]
+struct Frames {
+    times: std::collections::VecDeque<f32>,
+    latest: [f32; 10],
+}
+
+thread_local! {
+    static FRAMES: RefCell<Frames> = RefCell::new(Frames::default());
+    static RESTORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn disable_profile() {
+    PROFILE.set(None);
+    RESTORE.set(running());
+}
+
+pub(crate) fn take_restore() -> bool { RESTORE.replace(false) }
+
+pub(crate) fn record_frame(ms: f32, cpu: f32, gpu: Option<f32>, size: [u32; 2], chunks: usize, pending: usize) {
+    if !ms.is_finite() || ms <= 0.0 { return; }
+    FRAMES.with_borrow_mut(|f| {
+        if f.times.len() == 300 { f.times.pop_front(); }
+        f.times.push_back(ms);
+        f.latest = [1000.0 / ms, 0., 0., cpu, gpu.unwrap_or(-1.), size[0] as f32,
+                    size[1] as f32, chunks as f32, pending as f32, f.times.len() as f32];
+    });
+}
+
+pub fn diagnostics() -> [f32; 10] {
+    FRAMES.with_borrow(|f| {
+        let mut out = f.latest;
+        let n = f.times.len();
+        if n == 0 { return out; }
+        let mut times = [0f32; 300];
+        for (dest, src) in times.iter_mut().zip(&f.times) { *dest = *src; }
+        out[1] = 1000. * n as f32 / times[..n].iter().sum::<f32>();
+        if n >= 100 {
+            let tail = n.div_ceil(100);
+            times[..n].sort_unstable_by(f32::total_cmp);
+            out[2] = 1000. * tail as f32 / times[n-tail..n].iter().sum::<f32>();
+        }
+        out
+    })
+}
+
+#[test]
+fn frame_stats_limit_history_and_measure_slowest_percent() {
+    for _ in 0..305 { record_frame(10., 4., None, [800,600], 21, 3); }
+    for _ in 0..3 { record_frame(50., 9., None, [800,600], 21, 3); }
+    let d = diagnostics();
+    assert_eq!(d[2], 20.);
+    assert_eq!(d[4], -1.);
+    assert_eq!(d[9], 300.);
+    assert!((d[1] - 96.154).abs() < 0.01);
+}
+
+#[test]
+fn disabled_profile_cancels_queued_settings() {
+    configure(80, 60, 8, 128, 1, true);
+    disable_profile();
+    assert!(take_profile().is_none());
+    assert!(!take_restore());
 }

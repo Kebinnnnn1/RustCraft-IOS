@@ -238,3 +238,21 @@ mod tests {
         println!("PC region contains {count} chunks");
     }
 }
+
+#[no_mangle]
+pub extern "C" fn rc_disable_profile() {
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    horizon_game::ios_input::disable_profile();
+}
+
+/// # Safety
+/// out must reference at least ten writable floats on the main thread.
+#[no_mangle]
+pub unsafe extern "C" fn rc_frame_stats(out: *mut f32) {
+    if out.is_null() { return; }
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    let values = horizon_game::ios_input::diagnostics();
+    #[cfg(not(all(feature = "client", target_os = "ios")))]
+    let values = [0f32; 10];
+    unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()); }
+}

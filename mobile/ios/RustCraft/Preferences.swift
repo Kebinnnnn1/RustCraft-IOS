@@ -124,21 +124,21 @@ struct Preferences: View {
 }
 
 struct PhoneProfile: Codable, Equatable {
-    var scale = 75
+    var scale = 80
     var fps = 60
-    var chunks = 6
+    var chunks = 8
     var textures = 128
     var particles = 1
     var dynamic = true
 
-    static let saver = PhoneProfile(scale: 50, fps: 30, chunks: 4, textures: 64, particles: 2, dynamic: false)
+    static let saver = PhoneProfile(scale: 60, fps: 30, chunks: 5, textures: 64, particles: 2, dynamic: true)
     static let performance = PhoneProfile()
     static let horizon = PhoneProfile(scale: 0)
     static let quality = PhoneProfile(scale: 100, fps: 60, chunks: 10, textures: 256, particles: 0, dynamic: false)
     static var saved: PhoneProfile {
         guard let data = UserDefaults.standard.data(forKey: "phoneProfile"),
               let value = try? JSONDecoder().decode(Self.self, from: data),
-              [0, 50, 65, 75, 85, 100].contains(value.scale),
+              [0, 50, 60, 65, 75, 80, 85, 100].contains(value.scale),
               [30, 60, 120].contains(value.fps),
               (2...16).contains(value.chunks), [64, 128, 256].contains(value.textures),
               (0...2).contains(value.particles) else { return .horizon }
@@ -155,7 +155,8 @@ struct PerformancePage: View {
     @State private var profile = PhoneProfile.saved
     @State private var saved = PhoneProfile.saved
     @State private var error: String?
-    let linked: Bool
+    @AppStorage("phoneOverrides") private var enabled = false
+    @AppStorage("frameOverlay") private var showStats = false
 
     private var thermal: String {
         switch ProcessInfo.processInfo.thermalState {
@@ -191,6 +192,18 @@ struct PerformancePage: View {
                         }
                     }.font(.footnote.monospacedDigit())
                 }
+                Toggle("Show gameplay diagnostics", isOn: $showStats)
+                FrameReadout()
+                Divider()
+                Toggle("Use RustCraft performance settings", isOn: $enabled)
+                    .onChange(of: enabled) { _, on in
+                        profile = saved
+                        if on { saved.apply() } else { rc_disable_profile() }
+                    }
+                if !enabled {
+                    Text("Horizon controls graphics. Your saved presets stay inactive.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     preset("Max Performance (Saver)", .saver)
                     preset("Performance", .performance)
@@ -201,7 +214,7 @@ struct PerformancePage: View {
                     Text("Uses Horizon’s default resolution, frame rate, render distance, particles and texture budget.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
-                    choices(profile.dynamic ? "Minimum world resolution" : "World resolution", $profile.scale, [50, 65, 75, 85, 100], suffix: "%")
+                    choices(profile.dynamic ? "Minimum world resolution" : "World resolution", $profile.scale, [50, 60, 65, 75, 80, 85, 100], suffix: "%")
                     Toggle("Dynamic resolution", isOn: $profile.dynamic)
                     Text(profile.dynamic ? "Horizon adjusts the world up to 100% to target your frame rate. Menus stay sharp." : "Lower values reduce the number of pixels drawn in the world.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -225,11 +238,12 @@ struct PerformancePage: View {
                         error = nil
                     } catch { self.error = error.localizedDescription }
                 } label: {
-                    Text(profile == saved ? (linked ? "Settings applied" : "Saved for launch") : "Apply changes")
+                    Text(profile == saved ? "Preset saved" : "Apply changes")
                         .bold().frame(maxWidth: .infinity).padding(12)
                         .background(Color.ember.opacity(profile == saved ? 0.35 : 0.9), in: Capsule())
                 }.disabled(profile == saved)
                 if let error { Text(error).foregroundStyle(.red) }
+                }
             }.padding(18)
         }.frame(maxWidth: 780).glass(24).tint(.ember)
     }
@@ -240,5 +254,35 @@ struct PerformancePage: View {
                 .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 48)
                 .background(profile == value ? Color.ember : .white.opacity(0.12), in: Capsule())
         }
+    }
+}
+
+// Read the engine's presented frames, not the refresh rate of the display.
+struct FrameReadout: View {
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            Text(Self.snapshot()).font(.caption2.monospacedDigit())
+                .foregroundStyle(.white).padding(6).background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 6))
+        }.allowsHitTesting(false)
+    }
+
+    private static func snapshot() -> String {
+        var d = [Float](repeating: 0, count: 10)
+        d.withUnsafeMutableBufferPointer { rc_frame_stats($0.baseAddress) }
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let capacity = Int(count)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        let memory = status == KERN_SUCCESS ? "App \(info.phys_footprint / 1048576) MiB" : "Memory unavailable"
+        guard d[9] > 0 else { return memory + " · Waiting for gameplay" }
+        let gpu = d[4] < 0 ? "—" : String(format: "%.1f", d[4])
+        let low = d[9] < 100 ? "—" : String(format: "%.0f", d[2])
+        return String(format: "%.0f FPS · %.0f avg · 1%% low %@", d[0], d[1], low)
+            + String(format: "\nCPU %.1f · GPU %@ ms · %.0f×%.0f", d[3], gpu, d[5], d[6])
+            + "\n\(Int(d[7])) chunks · \(Int(d[8])) uploads queued · \(memory)"
     }
 }
