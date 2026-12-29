@@ -1062,12 +1062,13 @@
              .map_err(Into::into)
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
-@@ -11491,6 +11491,12 @@
+@@ -11491,6 +11491,13 @@
                              let settled =
                                  self.screen == Screen::Playing && !self.streaming.terrain_loading();
                              if !exporting && let Some(presented) = presented_elapsed {
 +                                #[cfg(target_os = "ios")]
 +                                if self.title.is_none() && self.screen == Screen::Playing {
++                                    crate::ios_input::observe_load(ms(cpu), self.settings.horizon.target_fps);
 +                                    crate::ios_input::record_frame(ms(presented), ms(cpu),
 +                                        r.gpu_times.last().copied(), r.phone_world_size(),
 +                                        self.world.chunks.len(), self.pending_uploads.len());
@@ -1075,7 +1076,7 @@
                                  frame_autotune::observe(
                                      &self.settings.horizon,
                                      settled,
-@@ -13139,3 +13145,29 @@
+@@ -13139,3 +13146,29 @@
          })
          .clone()
  }
@@ -1208,3 +1209,81 @@
          self.describe_for_crashes();
          if let Err(e) = fs::write(path, self.serialize()) {
              log::warn!("Horizon: options.txt is not saved: {e}");
+--- a/crates/horizon-client/src/game/world/world_update.rs
++++ b/crates/horizon-client/src/game/world/world_update.rs
+@@ -314,6 +314,8 @@
+             .extra
+             .extend(waiting.into_iter().map(|chunk| (chunk, 0)));
+         self.streaming.upload_backlog = self.pending_uploads.len();
++        #[cfg(target_os = "ios")]
++        { self.streaming.phone_capacity = crate::ios_input::streaming_budget().0; }
+         self.install_poi_claim_snapshot();
+         let plan = horizon_client::spans::time("streaming_plan", || {
+             let mut step = self.streaming.begin_plan_update(&mut self.world);
+@@ -542,7 +544,9 @@
+             let g = &self.settings.horizon;
+             let budgeted = g.chunk_updates > 0 || g.upload_budget_kib > 0;
+             // The meshes, once copied, are freed by a worker (`Streaming::free`).
+-            if !budgeted && self.pending_uploads.is_empty() && uploads.len() <= AUTO_UPLOADS_AT_ONCE
++            // Multiple sections can exceed the entire frame on mobile.
++            let direct = if cfg!(target_os = "ios") { 1 } else { AUTO_UPLOADS_AT_ONCE };
++            if !budgeted && self.pending_uploads.is_empty() && uploads.len() <= direct
+             {
+                 horizon_client::spans::time("upload", || {
+                     for (key, mesh) in &uploads {
+@@ -580,6 +584,9 @@
+                 // time, more with a backlog, at most 2 ms; at least one goes): a burst
+                 // of finished meshes spreads over frames, nearest first.
+                 let auto = (!budgeted).then(|| self.upload_pace.budget(pending.len(), arriving));
++                #[cfg(target_os = "ios")]
++                let auto = auto.map(|time| time.min(std::time::Duration::from_micros(
++                    crate::ios_input::streaming_budget().1)));
+                 let started = Instant::now();
+                 let upload_span = horizon_client::spans::guard("upload_queue");
+                 while !pending.is_empty() {
+--- a/crates/horizon-client-render/src/streaming.rs
++++ b/crates/horizon-client-render/src/streaming.rs
+@@ -1001,6 +1001,8 @@
+     /// Finished meshes the renderer has not taken yet (the game's pending
+     /// uploads): they count against the meshing room as the jobs do.
+     pub upload_backlog: usize,
++    #[cfg(target_os = "ios")]
++    pub phone_capacity: usize,
+     /// Dimension flags: sky light, Nether face shading.
+     pub sky_light: bool,
+     pub nether_shading: bool,
+@@ -1694,6 +1696,8 @@
+             mod_tickets: ModTickets::default(),
+             paused: false,
+             upload_backlog: 0,
++            #[cfg(target_os = "ios")]
++            phone_capacity: 64,
+             sky_light: true,
+             nether_shading: false,
+             shader_pack_lighting: false,
+@@ -2883,7 +2887,10 @@
+         // Meshes waiting for upload count too: when uploads fall behind (a
+         // low frame rate at a wide distance), meshing on held gigabytes of
+         // them until the system swapped.
+-        let room = (self.workers * 32).saturating_sub(self.meshing.len() + self.upload_backlog);
++        let capacity = self.workers * 32;
++        #[cfg(target_os = "ios")]
++        let capacity = capacity.min(self.phone_capacity);
++        let room = capacity.saturating_sub(self.meshing.len() + self.upload_backlog);
+         // Column by column: skip scanning dirty columns entirely when no mesh
+         // room is available or nothing is dirty.
+         if room > 0 && !world.dirty_sections.is_empty() {
+--- a/crates/horizon-client/src/game/runtime/frame_autotune.rs
++++ b/crates/horizon-client/src/game/runtime/frame_autotune.rs
+@@ -44,6 +44,11 @@
+     }
+     // Dynamic Resolution: gentle while a shader pack runs (its history starts over at each
+     // change), quick for Horizon's own renderer.
++    // Without GPU timestamps a CPU stall looks like a GPU overload.
++    #[cfg(target_os = "ios")]
++    if gpu_ms.is_none() && cpu_ms >= 1000.0 / g.target_fps.max(1) as f32 {
++        return;
++    }
+     if g.dynamic_resolution {
+         let pace = if r.shader_pack_kind().is_some() {
+             Pace::Gentle

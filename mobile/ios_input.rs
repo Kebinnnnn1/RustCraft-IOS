@@ -408,3 +408,47 @@ fn disabled_profile_cancels_queued_settings() {
     assert!(take_profile().is_none());
     assert!(!take_restore());
 }
+
+// Smooth individual spikes. Entry and exit thresholds differ to avoid
+// alternating between budgets every other frame.
+#[derive(Default)]
+struct Load {
+    cpu_ms: f32,
+    busy: bool,
+}
+
+impl Load {
+    fn observe(&mut self, cpu: f32, fps: u32) {
+        if !cpu.is_finite() || cpu < 0. { return; }
+        let slot = 1000. / fps.clamp(30, 120) as f32;
+        self.cpu_ms += (cpu.min(slot * 2.) - self.cpu_ms) / 12.;
+        if self.cpu_ms > slot * 0.85 { self.busy = true; }
+        if self.cpu_ms < slot * 0.65 { self.busy = false; }
+    }
+}
+
+thread_local! {
+    static LOAD: RefCell<Load> = RefCell::new(Load::default());
+}
+
+pub(crate) fn observe_load(cpu: f32, fps: u32) {
+    LOAD.with_borrow_mut(|load| load.observe(cpu, fps));
+}
+
+// Maximum outstanding sections and time for automatic uploads. The engine
+// always allows the nearest section through, even above the time budget.
+pub(crate) fn streaming_budget() -> (usize, u64) {
+    if LOAD.with_borrow(|load| load.busy) { (24, 850) } else { (64, 2000) }
+}
+
+#[test]
+fn streaming_recovers_without_reacting_to_one_hitch() {
+    observe_load(90., 60);
+    assert_eq!(streaming_budget(), (64, 2000));
+    for _ in 0..40 { observe_load(18., 60); }
+    assert_eq!(streaming_budget(), (24, 850));
+    observe_load(4., 60);
+    assert_eq!(streaming_budget(), (24, 850));
+    for _ in 0..40 { observe_load(6., 60); }
+    assert_eq!(streaming_budget(), (64, 2000));
+}
