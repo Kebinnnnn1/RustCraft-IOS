@@ -2398,14 +2398,20 @@
              Action::Accessibility => self.open_menu_options(Page::Accessibility),
 --- a/crates/horizon-mod-wasm/src/runtime.rs
 +++ b/crates/horizon-mod-wasm/src/runtime.rs
-@@ -180,6 +180,10 @@
+@@ -180,6 +180,16 @@
  pub(crate) fn engine_config() -> wasmtime::Config {
      let mut config = wasmtime::Config::new();
      without_threads(&mut config);
 +    // iOS cannot execute JIT-generated native code. Compile the same validated
 +    // modules to Wasmtime's interpreted 64-bit Pulley bytecode instead.
 +    #[cfg(target_os = "ios")]
-+    config.target("pulley64").expect("Wasmtime Pulley support");
++    {
++        config.target("pulley64").expect("Wasmtime Pulley support");
++        // Avoid reserving 4 GiB per group on iOS. Allow relocation as the
++        // guest grows. The store limiter still enforces the group's cap.
++        config.memory_reservation(16 << 20);
++        config.memory_reservation_for_growth(8 << 20);
++    }
      config.epoch_interruption(ENGINE_CONFIG.1);
      config.max_wasm_stack(horizon_guest_stack::GUEST_STACK_BYTES);
      // Wasmtime validates this bound even for synchronous engines. No async

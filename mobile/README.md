@@ -179,3 +179,15 @@ Device checks
   entries and any received entries. Check that a vanilla server gets no list.
 - Drag a control into a neighbour, stop at contact and release. Repeat with
   a deeper drag. Save and reopen, then test the same actions left-handed.
+
+### Build 20 Wasm memory reservations
+
+On iOS, Wasmtime now requests a 16 MiB initial reservation per group, with
+8 MiB of additional reservation when relocating for growth. A larger guest
+minimum still takes precedence. Horizon's per-group memory limits still apply.
+
+On device, cold-launch with SaturationHUD, VeinMiner and Zoomify enabled.
+Check startup results before joining. Repeat after restarting to exercise
+the module cache. Compare shared entries only against a server configured
+for the same shared mods. A server listing only SaturationHUD may reject
+additional shared mods once they load.
