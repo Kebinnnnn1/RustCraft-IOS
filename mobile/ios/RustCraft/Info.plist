@@ -11,6 +11,19 @@
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
     <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.horizon-rust.hmod</string>
+            <key>UTTypeDescription</key><string>Horizon mod</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string><string>public.archive</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>hmod</string></array>
+            </dict>
+        </dict>
+    </array>
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Check, join and host Horizon games on your local network.</string>

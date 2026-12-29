@@ -453,31 +453,42 @@ enum Panel: String, Identifiable {
     var id: String { rawValue }
 }
 
-private enum ResourceSource: String, Identifiable {
-    case zip, folder
+enum ImportSource: String, Identifiable {
+    case zip, folder, modArchive
+
+    var contentTypes: [UTType] {
+        switch self {
+        case .zip: return [.zip]
+        case .folder: return [.folder]
+        case .modArchive:
+            // Some Files providers report custom archives as generic data.
+            // Disk.copy checks the extension and Horizon validates the manifest.
+            return [UTType(importedAs: "org.horizon-rust.hmod"), .zip, .data]
+        }
+    }
     var id: String { rawValue }
 }
 
 // A reference shared by the delegate and onDismiss avoids reading a stale
 // SwiftUI selection when Files delivers a result during dismissal.
 @MainActor
-private final class PendingImport {
-    private var selection: (url: URL, source: ResourceSource, scoped: Bool)?
+final class PendingImport {
+    private var selection: (url: URL, source: ImportSource, scoped: Bool)?
 
-    func receive(_ url: URL, source: ResourceSource) {
+    func receive(_ url: URL, source: ImportSource) {
         guard selection == nil else { return }
         let scoped = source == .folder && url.startAccessingSecurityScopedResource()
         selection = (url, source, scoped)
     }
 
-    func take() -> (url: URL, source: ResourceSource, scoped: Bool)? {
+    func take() -> (url: URL, source: ImportSource, scoped: Bool)? {
         defer { selection = nil }
         return selection
     }
 }
 
-private struct ResourcePicker: UIViewControllerRepresentable {
-    let source: ResourceSource
+struct ResourcePicker: UIViewControllerRepresentable {
+    let source: ImportSource
     let finish: (URL?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
@@ -485,8 +496,8 @@ private struct ResourcePicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         // Files delivers a local copy for archives. Directories must open in place.
         let picker = UIDocumentPickerViewController(
-            forOpeningContentTypes: source == .zip ? [.zip] : [.folder],
-            asCopy: source == .zip)
+            forOpeningContentTypes: source.contentTypes,
+            asCopy: source != .folder)
         picker.allowsMultipleSelection = false
         picker.delegate = context.coordinator
         return picker
@@ -513,7 +524,7 @@ private struct ResourcePicker: UIViewControllerRepresentable {
 struct Launcher: View {
     @ObservedObject private var client = ClientOverlay.shared
     @State private var chooseResources = false
-    @State private var picker: ResourceSource?
+    @State private var picker: ImportSource?
     @State private var pendingImport = PendingImport()
 
     @MainActor private func importSelection() {

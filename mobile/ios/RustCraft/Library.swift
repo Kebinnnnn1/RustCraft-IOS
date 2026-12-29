@@ -363,17 +363,24 @@ struct FilesPage: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var kind: ContentKind = .world
     @State private var picking = false
-    @State private var modFolder = false
+    @State private var modPicker: ImportSource?
+    @State private var pendingMod = PendingImport()
     @State private var removing: LocalItem?
     private var entries: [LocalItem] { store.items.filter { ($0.kind == .world) == worlds } }
-    private func pick(_ type: ContentKind, folder: Bool = false) {
+    private func pick(_ type: ContentKind) {
         kind = type
-        modFolder = folder
         picking = true
     }
-    private var allowedTypes: [UTType] {
-        if kind == .mod && !modFolder { return [.data] }
-        return kind == .skin ? [.png] : [.folder]
+
+    @MainActor private func importMod() {
+        guard let (url, source, scoped) = pendingMod.take() else { return }
+        Task {
+            defer {
+                if scoped { url.stopAccessingSecurityScopedResource() }
+                if source == .modArchive { try? FileManager.default.removeItem(at: url) }
+            }
+            await store.add(url, kind: .mod)
+        }
     }
 
     var body: some View {
@@ -385,8 +392,8 @@ struct FilesPage: View {
                 Button { pick(.world) } label: { Label("Import world", systemImage: "folder.badge.plus") }.frame(minHeight: 44)
             } else {
                 Menu {
-                    Button("Horizon mod (.hmod or ZIP)") { pick(.mod) }
-                    Button("Horizon mod folder") { pick(.mod, folder: true) }
+                    Button("Horizon mod (.hmod or ZIP)") { modPicker = .modArchive }
+                    Button("Horizon mod folder") { modPicker = .folder }
                     Button("PNG skin") { pick(.skin) }
                     Button("Resource pack folder") { pick(.pack) }
                 } label: { Label("Import", systemImage: "plus").frame(minHeight: 44) }
@@ -416,7 +423,13 @@ struct FilesPage: View {
                     .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
             }
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: allowedTypes) { result in
+        .fullScreenCover(item: $modPicker, onDismiss: importMod) { source in
+            ResourcePicker(source: source) { url in
+                if let url { pendingMod.receive(url, source: source) }
+                modPicker = nil
+            }.ignoresSafeArea()
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [kind == .skin ? .png : .folder]) { result in
             switch result {
             case .success(let url):
                 let selected = kind

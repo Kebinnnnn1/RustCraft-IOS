@@ -69,6 +69,10 @@ def check_project(client=False):
         assert spec["SUPPORTED_PLATFORMS"] == "iphoneos"
         assert spec["INFOPLIST_FILE"] == "RustCraft/Info.plist"
     info = plistlib.loads((APP / "Info.plist").read_bytes())
+    mods = [entry for entry in info["UTImportedTypeDeclarations"]
+            if "hmod" in entry["UTTypeTagSpecification"].get("public.filename-extension", [])]
+    assert len(mods) == 1 and "public.data" in mods[0]["UTTypeConformsTo"]
+    assert f'UTType(importedAs: "{mods[0]["UTTypeIdentifier"]}")' in (APP / "RustCraftApp.swift").read_text()
     assert info["NSLocalNetworkUsageDescription"]
     assert "UIApplicationSceneManifest" not in info, "winit owns the single UIKit window"
     assert set(info["UISupportedInterfaceOrientations"]) == {
