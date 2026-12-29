@@ -165,6 +165,9 @@ private enum EngineLaunch {
 enum RustCraftApp {
     static func main() {
         let player = UserDefaults.standard.string(forKey: "player") ?? "Player"
+        ModReport.beginLaunch()
+        do { try Disk.applyModChanges() }
+        catch { EngineLaunch.notice = "Could not apply pending mod changes. " + error.localizedDescription }
         if Disk.hasClientResources && EngineLaunch.begin() {
             // winit calls UIApplicationMain. No SwiftUI App or second run loop.
             let status = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, phase in

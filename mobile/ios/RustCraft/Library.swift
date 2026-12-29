@@ -140,17 +140,44 @@ enum Disk {
 
     static let mods = root.appendingPathComponent("horizon-mods", isDirectory: true)
 
-    // Preserve key bindings, memory caps and the user's other mod choices.
+    // Horizon may save its in-memory settings until the process exits.
+    // Stage launcher edits independently and merge before the next mod scan.
+    private static let pending = root.appendingPathComponent("ios-mod-changes.json")
+    private static let lock = NSLock()
+
     static func selectMod(_ id: String, enabled: Bool) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !id.isEmpty, !id.contains(":"), !id.contains(where: { $0.isNewline }) else {
+            throw ImportFailure("Invalid mod ID.")
+        }
+        var changes: [String: Bool] = [:]
+        if FileManager.default.fileExists(atPath: pending.path) {
+            changes = try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: pending))
+        }
+        changes[id] = enabled
+        try JSONEncoder().encode(changes).write(to: pending, options: .atomic)
+    }
+
+    static func applyModChanges() throws {
+        guard FileManager.default.fileExists(atPath: pending.path) else { return }
+        let changes = try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: pending))
         let file = root.appendingPathComponent("horizon-mods.txt")
         let text = FileManager.default.fileExists(atPath: file.path)
             ? try String(contentsOf: file, encoding: .utf8) : ""
+        let keys = Set(changes.keys.map { "mod." + $0 })
         var lines = text.components(separatedBy: "\n").filter {
-            $0.components(separatedBy: ":").first?.trimmingCharacters(in: .whitespaces) != "mod." + id
+            let key = $0.prefix { $0 != ":" }.trimmingCharacters(in: .whitespaces)
+            return !keys.contains(key)
         }
         if lines.last == "" { lines.removeLast() }
-        if enabled { lines.append("mod." + id + ":true") }
+        for id in changes.keys.sorted() where changes[id] == true {
+            if FileManager.default.fileExists(atPath: mods.appendingPathComponent(id + ".hmod").path) {
+                lines.append("mod." + id + ":true")
+            }
+        }
         try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: pending)
     }
 
     static func read() throws -> [LocalItem] {
@@ -358,7 +385,44 @@ struct FileList<Accessory: View, Rows: View>: View {
     }
 }
 
+struct ModReport {
+    static let status = Disk.root.appendingPathComponent("ios-mod-status.json")
+    static let join = Disk.root.appendingPathComponent("ios-mod-join.txt")
+    var rows: [String: String] = [:]
+    var connection = "No server configuration recorded this launch."
+
+    static func beginLaunch() {
+        for file in [status, join] { try? FileManager.default.removeItem(at: file) }
+    }
+
+    static func read() -> ModReport {
+        var report = ModReport()
+        if let data = try? Data(contentsOf: status),
+           let rows = try? JSONDecoder().decode([String: String].self, from: data) {
+            report.rows = rows
+        }
+        if let text = try? String(contentsOf: join, encoding: .utf8) {
+            report.connection = text
+        }
+        return report
+    }
+
+    func details(_ items: [LocalItem]) -> String {
+        var lines = ["RustCraft · Mod diagnostics", "Startup inventory · Both means shared with the server"]
+        for id in rows.keys.sorted() { lines.append(id + " · " + (rows[id] ?? "")) }
+        for item in items where item.kind == .mod && rows[item.name] == nil {
+            lines.append(item.name + " · No startup result yet")
+        }
+        lines += ["", "Latest server configuration", connection]
+        return lines.joined(separator: "\n")
+            .replacingOccurrences(of: Disk.root.path, with: "<game>")
+            .replacingOccurrences(of: NSHomeDirectory(), with: "<app>")
+    }
+}
+
 struct FilesPage: View {
+    @State private var report = ModReport()
+    @State private var showingReport = false
     let worlds: Bool
     @EnvironmentObject private var store: LibraryStore
     @State private var kind: ContentKind = .world
@@ -391,6 +455,12 @@ struct FilesPage: View {
             else if worlds {
                 Button { pick(.world) } label: { Label("Import world", systemImage: "folder.badge.plus") }.frame(minHeight: 44)
             } else {
+                Button {
+                    report = ModReport.read()
+                    showingReport = true
+                } label: {
+                    Image(systemName: "doc.text.magnifyingglass").frame(width: 44, height: 44)
+                }.accessibilityLabel("Mod diagnostics")
                 Menu {
                     Button("Horizon mod (.hmod or ZIP)") { modPicker = .modArchive }
                     Button("Horizon mod folder") { modPicker = .folder }
@@ -406,9 +476,20 @@ struct FilesPage: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.name).bold().lineLimit(1)
                         Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+                        if item.kind == .mod {
+                            Text(report.rows[item.name] ?? "No startup result · reopen after import")
+                                .font(.caption).lineLimit(2)
+                        }
                     }
                     Spacer()
-                    if item.kind == .world {
+                    if item.kind == .mod && report.rows[item.name]?.hasPrefix("Disabled") == true {
+                        Button("Enable") {
+                            do {
+                                try Disk.selectMod(item.name, enabled: true)
+                                store.problem = "Close and reopen RustCraft to enable " + item.name
+                            } catch { store.problem = error.localizedDescription }
+                        }.disabled(store.busy)
+                    } else if item.kind == .world {
                         Button("Add to game") { Task { await store.install(item) } }
                             .disabled(store.busy).foregroundStyle(Color.ember).frame(minHeight: 44)
                     } else if item.kind == .skin {
@@ -421,6 +502,26 @@ struct FilesPage: View {
                     }.disabled(store.busy).accessibilityLabel("Remove \(item.name)")
                 }.padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
+            }
+        }
+        .onAppear { if !worlds { report = ModReport.read() } }
+        .sheet(isPresented: $showingReport) {
+            NavigationStack {
+                ScrollView {
+                    Text(report.details(entries)).font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
+                }
+                .navigationTitle("Mod diagnostics")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { showingReport = false }
+                    }
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button("Refresh") { report = ModReport.read() }
+                        ShareLink(item: report.details(entries))
+                    }
+                }
             }
         }
         .fullScreenCover(item: $modPicker, onDismiss: importMod) { source in

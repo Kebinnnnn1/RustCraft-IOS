@@ -371,6 +371,8 @@ struct LayoutEditor: View {
     @State private var draft: LayoutMap = [:]
     @State private var selected: UInt32 = 16
     @State private var start: CGPoint?
+    @State private var forcedOverlap = false
+    @State private var blocked = false
     @State private var initialScale: Double?
 
     @AppStorage("actionButtons") private var savedActions = false
@@ -529,7 +531,52 @@ struct LayoutEditor: View {
         }.presentationDetents([.medium, .large])
     }
 
-    private func move(_ key: UInt32, to point: CGPoint, in pad: Pad) {
+    // Match the square touch targets even when the artwork is circular.
+    private func constrained(_ key: UInt32, _ target: CGPoint, in pad: Pad, dragging: Bool) -> CGPoint {
+        guard key != Pad.stats else { return target }
+        let r = pad.side(key) / 2
+        let point = CGPoint(x: min(max(target.x, r), pad.size.width - r),
+                            y: min(max(target.y, r), pad.size.height - r))
+        if dragging && forcedOverlap { return point }
+        var obstacles: [CGRect] = []
+        for other in editorKeys(pad) where other != key && other != Pad.stats {
+            let center = pad.position(other)
+            let radius = pad.side(other) / 2 + r
+            obstacles.append(CGRect(x: center.x - radius, y: center.y - radius,
+                                    width: radius * 2, height: radius * 2))
+        }
+        func clear(_ p: CGPoint) -> Bool {
+            p.x >= r && p.x <= pad.size.width - r && p.y >= r && p.y <= pad.size.height - r &&
+            !obstacles.contains { p.x > $0.minX && p.x < $0.maxX && p.y > $0.minY && p.y < $0.maxY }
+        }
+        if clear(point) { blocked = false; return point }
+        // Search obstacle edges and their intersections so a corner can't
+        // snap the button into a second neighbour.
+        let xs = [point.x] + obstacles.flatMap { [$0.minX, $0.maxX] }
+        let ys = [point.y] + obstacles.flatMap { [$0.minY, $0.maxY] }
+        var nearest = pad.position(key)
+        var distance = CGFloat.infinity
+        for x in xs where abs(x - point.x) < distance {
+            for y in ys {
+                let d = hypot(x - point.x, y - point.y)
+                let candidate = CGPoint(x: x, y: y)
+                if d < distance && clear(candidate) { distance = d; nearest = candidate }
+            }
+        }
+        if dragging {
+            let pressure = distance.isFinite ? distance : hypot(point.x - nearest.x, point.y - nearest.y)
+            if pressure >= min(18, r * 0.8) {
+                forcedOverlap = true
+                blocked = false
+                return point
+            }
+            blocked = true
+        }
+        return nearest
+    }
+
+    private func move(_ key: UInt32, to target: CGPoint, in pad: Pad, dragging: Bool = false) {
+        let point = constrained(key, target, in: pad, dragging: dragging)
         if key == Pad.stats && draft[key] == nil {
             draft[key] = Placement(scale: Double(pad.statsScale))
         }
@@ -572,11 +619,16 @@ struct LayoutEditor: View {
                             guard drag.translation != .zero else { return }
                             let point = CGPoint(x: origin.x + drag.translation.width,
                                                 y: origin.y + drag.translation.height)
-                            move(key, to: point, in: pad)
+                            move(key, to: point, in: pad, dragging: true)
                         }
-                        .onEnded { _ in start = nil })
+                        .onEnded { _ in start = nil; forcedOverlap = false; blocked = false })
                     .position(pad.position(key))
                     .zIndex(selected == key ? 1 : 0)
+            }
+            if blocked || forcedOverlap {
+                Text(blocked ? "Keep pushing to overlap" : "Overlap allowed")
+                    .font(.caption.bold()).padding(8).background(.black.opacity(0.8), in: Capsule())
+                    .allowsHitTesting(false).zIndex(2)
             }
         }.coordinateSpace(name: "pad")
             .simultaneousGesture(MagnifyGesture()

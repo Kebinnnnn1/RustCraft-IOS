@@ -983,7 +983,7 @@
 +            args.extend([flag.to_owned(), value.to_owned()]);
 +        }
 +    }
-+    let launch = LaunchArguments::parse(args.into_iter(), game_dir, game_dir, None)?;
++    let launch = LaunchArguments::parse(args.into_iter(), &game_dir.canonicalize().map_err(|e| e.to_string())?, game_dir, None)?;
 +    let options = game::Options::validate(launch.clone())?.ok_or("missing client options")?;
 +    Ok(Startup { launch, options, _capture: None })
  }
@@ -2422,3 +2422,157 @@
              None
          } else {
              Some((
+--- a/crates/horizon-client/src/game/modding/mods/mod.rs
++++ b/crates/horizon-client/src/game/modding/mods/mod.rs
+@@ -784,6 +784,8 @@
+     let mut mods: Vec<ContentMod> = Vec::new();
+     let mut content_mods = Vec::new();
+     let announce = !horizon_protocol::mod_list::is_set();
++    #[cfg(target_os = "ios")]
++    let mut failures = std::collections::BTreeMap::<String, String>::new();
+     let mut announced: Vec<_> = if announce {
+         sources
+             .native
+@@ -849,6 +851,8 @@
+         let content = match content {
+             Ok(content) => content,
+             Err(e) => {
++                #[cfg(target_os = "ios")]
++                failures.insert(m.id.clone(), e.to_string());
+                 log::warn!("Horizon: mod {} content not loaded: {e}", m.id);
+                 continue;
+             }
+@@ -886,7 +890,43 @@
+                 }
+             }
+             Ok(_) => {}
+-            Err(e) => log::warn!("Horizon: mod {} content not loaded: {e}", m.id),
++            Err(e) => {
++                #[cfg(target_os = "ios")]
++                failures.insert(m.id.clone(), e.to_string());
++                log::warn!("Horizon: mod {} content not loaded: {e}", m.id);
++            }
++        }
++    }
++    #[cfg(target_os = "ios")]
++    if announce {
++        use horizon_mod_package::mod_list::{DIR, ModList};
++        let enabled = ModList::load(&here).enabled;
++        let mut rows = std::collections::BTreeMap::<String, String>::new();
++        for path in horizon_mod_package::find(&here.join(DIR)) {
++            let Some(name) = path.file_stem().and_then(|n| n.to_str()) else { continue };
++            let row = match sources.startup_packages.as_ref().and_then(|s| s.get(&path)) {
++                Some(Err(reason)) => format!("Failed · {reason}"),
++                None => "Absent from startup scan · restart required".to_owned(),
++                Some(Ok(package)) => {
++                    let m = &package.manifest;
++                    let reason = crate::entry::code_refusal(&m.id)
++                        .or_else(|| failures.remove(&m.id))
++                        .or_else(|| refused.iter().find(|r| r.owners.contains(&m.id)).map(ToString::to_string));
++                    if let Some(reason) = reason {
++                        format!("Failed · {} · {reason}", m.version)
++                    } else if let Some(entry) = announced.iter().find(|entry| entry.id == m.id) {
++                        format!("Loaded · {} · {:?}", entry.version, entry.side)
++                    } else if !enabled.contains(&m.id) {
++                        format!("Disabled · {}", m.version)
++                    } else {
++                        format!("Not loaded · {} · omitted from active list", m.version)
++                    }
++                }
++            };
++            rows.insert(name.to_owned(), row);
++        }
++        if let Ok(data) = serde_json::to_vec(&rows) {
++            let _ = std::fs::write(here.join("ios-mod-status.json"), data);
+         }
+     }
+     let NativeDeclared {
+--- a/crates/horizon-client/src/net.rs
++++ b/crates/horizon-client/src/net.rs
+@@ -2398,6 +2398,18 @@
+ ) -> Result<Dynamic, Reason> {
+     let mut registries = Dynamic::default();
+     let mut content_verified = false;
++    #[cfg(target_os = "ios")]
++    let mut trace = String::from("Configuration started · awaiting Horizon brand\n");
++    #[cfg(target_os = "ios")]
++    let record = |trace: &mut String, line: &str| {
++        if trace.len() < 128 * 1024 {
++            trace.push_str(line);
++            trace.push('\n');
++            let _ = std::fs::write("ios-mod-join.txt", trace.as_bytes());
++        }
++    };
++    #[cfg(target_os = "ios")]
++    record(&mut trace, "No shared mod list submitted yet.");
+     payloads.begin_configuration();
+     let mut negotiation =
+         horizon_protocol::payload_negotiation::Negotiation::new(payloads.local.manifest.clone());
+@@ -2505,6 +2517,24 @@
+                 else {
+                     continue;
+                 };
++                #[cfg(target_os = "ios")]
++                if p.channel == horizon_protocol::mod_list::CHANNEL {
++                    use horizon_protocol::mod_list;
++                    match mod_list::decode(&p.data) {
++                        Ok(server) => {
++                            let diff = mod_list::compare(&server, &mod_list::local());
++                            let mut lines = vec![format!("Server shared mods ({})", server.len())];
++                            for m in server { lines.push(format!("{} {}", m.id, m.version)); }
++                            for m in diff.missing { lines.push(format!("Missing locally · {m}")); }
++                            for m in diff.extra { lines.push(format!("Extra locally · {m}")); }
++                            for m in diff.changed {
++                                lines.push(format!("{} · client {} / server {}", m.id, m.client, m.server));
++                            }
++                            record(&mut trace, &lines.join("\n"));
++                        }
++                        Err(_) => record(&mut trace, "Invalid server mod list"),
++                    }
++                }
+                 // Horizon servers use the client brand to negotiate their extensions.
+                 // Announce those only after the server identifies itself as Horizon.
+                 // Velocity appends " (Velocity)" to the brand the server announced.
+@@ -2524,12 +2554,23 @@
+                     }))?;
+                     // Announce before replying to known packs, even when the
+                     // server has no mods. Never disclose this to vanilla servers.
++                    let entries = horizon_protocol::mod_list::local();
++                    let data = horizon_protocol::mod_list::encode(&entries);
++                    #[cfg(target_os = "ios")]
++                    let submitted = horizon_protocol::mod_list::decode(&data);
+                     reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                         channel: horizon_protocol::mod_list::CHANNEL.into(),
+-                        data: horizon_protocol::mod_list::encode(
+-                            &horizon_protocol::mod_list::local(),
+-                        ),
++                        data,
+                     }))?;
++                    #[cfg(target_os = "ios")]
++                    match submitted {
++                        Ok(mods) => {
++                            let mut lines = vec![format!("Horizon recognized · queued shared mods ({})", mods.len())];
++                            for m in mods { lines.push(format!("{} {}", m.id, m.version)); }
++                            record(&mut trace, &lines.join("\n"));
++                        }
++                        Err(_) => record(&mut trace, "Queued list failed local decoding"),
++                    }
+                     // And the mods' datapack registries it has (arismoko/horizon#811).
+                     if let Some(data) = crate::datapack_net::offer() {
+                         reply(cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+@@ -2594,8 +2635,14 @@
+                 });
+                 return Err(Reason::keyed("disconnect.transfer", lang));
+             }
+-            cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
++            cfg::Clientbound::Disconnect(d) => {
++                #[cfg(target_os = "ios")]
++                record(&mut trace, "Disconnected during configuration");
++                return Err(Reason::tag(&d.reason, lang));
++            }
+             cfg::Clientbound::FinishConfiguration(_) => {
++                #[cfg(target_os = "ios")]
++                record(&mut trace, "Server finished configuration");
+                 // A Horizon server that never sent on horizon:payloads predates the
+                 // negotiation: play on with nothing negotiated, as on a vanilla server.
+                 // Only on the first configuration: a server that goes silent when it

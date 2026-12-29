@@ -150,3 +150,32 @@ Select Diagnostics from the editor menu. Drag the panel or pinch to resize it,
 then tap Save. Restore automatic placement returns it to the left of the top
 row or below the row on narrow screens. Enable Show gameplay diagnostics in
 Performance. The panel passes touches through to the game.
+
+### Build 19 mod checks and button placement
+
+Drag a button toward another in Edit layout. It stops at the nearest free
+edge. Keep dragging into the target until “Overlap allowed” appears to
+override the stop for this drag. Lift to restore edge resistance. Resizing
+and previously saved overlaps are left alone.
+
+The launcher stages mod changes until the next process start, when it merges
+them into horizon-mods.txt before Horizon scans packages. This keeps a later
+game settings save from clearing pending imports. Use Enable for a disabled
+package, then close and reopen RustCraft.
+
+After trying to join, return to the launcher without closing RustCraft.
+Open Mods, skins & packs and tap the document with a magnifying glass.
+The report shows the startup inventory, the latest configuration attempt,
+the shared IDs and versions queued for transmission and the server's list
+when available. Queuing does not confirm delivery. Only Both entries
+participate in Horizon's version check. Review the report before sharing it.
+The next app launch clears these diagnostics.
+
+Device checks
+
+- Start with a disabled mod. Enable it, change game settings and restart.
+  Confirm the mod loads and unrelated bindings and memory limits survive.
+- Try a matching server and then a different version. Compare the queued
+  entries and any received entries. Check that a vanilla server gets no list.
+- Drag a control into a neighbour, stop at contact and release. Repeat with
+  a deeper drag. Save and reopen, then test the same actions left-handed.
