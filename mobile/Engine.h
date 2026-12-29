@@ -24,3 +24,4 @@ void rc_frame_stats(float *out);
 void rc_thermal(uint32_t level);
 void rc_device_memory(uint32_t mib);
 bool rc_mod_id(const char *path, char *output, uint32_t capacity);
+void rc_audio_stats(float *out);

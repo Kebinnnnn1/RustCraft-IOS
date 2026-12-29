@@ -172,6 +172,7 @@ struct PhoneProfile: Codable, Equatable {
 }
 
 struct PerformancePage: View {
+    private static let sessionID = String(UUID().uuidString.prefix(8))
     @State private var profile = PhoneProfile.saved
     @State private var saved = PhoneProfile.saved
     @State private var error: String?
@@ -218,6 +219,10 @@ struct PerformancePage: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 Toggle("Show gameplay diagnostics", isOn: $showStats)
                 FrameReadout()
+                LabeledContent("App session", value: Self.sessionID)
+                    .font(.footnote.monospacedDigit())
+                Text("A new ID means RustCraft started fresh. Returning to the launcher keeps the same session.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Divider()
                 Toggle("Use RustCraft performance settings", isOn: $enabled)
                     .onChange(of: enabled) { _, on in
@@ -287,7 +292,7 @@ struct FrameReadout: View {
     var body: some View {
         DiagnosticsPanel()
             .frame(maxWidth: 320)
-            .frame(height: 58)
+            .frame(height: 68)
             .allowsHitTesting(false)
     }
 }
@@ -309,7 +314,7 @@ private final class DiagnosticsView: UIView {
         layer.cornerRadius = 6
         label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         label.textColor = .white
-        label.numberOfLines = 3
+        label.numberOfLines = 4
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
     }
@@ -373,10 +378,14 @@ private final class DiagnosticsView: UIView {
         var d = [Float](repeating: 0, count: 10)
         d.withUnsafeMutableBufferPointer { rc_frame_stats($0.baseAddress) }
         guard d[9] > 0, d.allSatisfy({ $0.isFinite }) else { return memory + " · Waiting for gameplay" }
+        var audio = [Float](repeating: 0, count: 3)
+        audio.withUnsafeMutableBufferPointer { rc_audio_stats($0.baseAddress) }
+        let first = audio[1] > 0 ? String(format: "%.1f ms", audio[1]) : "—"
         let gpu = d[4] < 0 ? "—" : String(format: "%.1f", d[4])
         let low = d[9] < 100 ? "—" : String(format: "%.0f", d[2])
         return String(format: "%.0f FPS · %.0f avg · 1%% low %@", d[0], d[1], low)
             + String(format: "\nCPU %.1f · GPU %@ ms · %.0f×%.0f", d[3], gpu, d[5], d[6])
             + String(format: "\n%.0f chunks · %.0f queued · %@", d[7], d[8], memory)
+            + String(format: "\nAudio %.0f workers · first %@ · %.0f refused", audio[0], first, audio[2])
     }
 }

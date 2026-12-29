@@ -634,3 +634,46 @@ fn diagnostics_preserve_history_and_include_scattered_slow_frames() {
     assert_eq!(sample, diagnostics());
     assert_eq!(FRAMES.with_borrow(|f| f.times[0]), 60.);
 }
+
+// App::Ready receives UIKit lifecycle events on the same thread as input.
+// Keep system suspension separate from returning to the in-process launcher.
+thread_local! {
+    static INACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static OUTPUT_IDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn set_inactive(value: bool) {
+    if value && !INACTIVE.get() {
+        STATE.with_borrow_mut(State::reset);
+    }
+    INACTIVE.set(value);
+}
+
+pub(crate) fn inactive() -> bool { INACTIVE.get() }
+
+pub(crate) fn output_transition() -> Option<bool> {
+    let idle = inactive() || launcher_visible();
+    (OUTPUT_IDLE.replace(idle) != idle).then_some(idle)
+}
+
+#[test]
+fn suspension_releases_input_and_does_not_resume_behind_launcher() {
+    let view = std::ptr::null_mut();
+    drain(view, true);
+    submit(0, 129, 0., 0.);
+    drain(view, true);
+    set_inactive(true);
+    assert_eq!(output_transition(), Some(true));
+    assert_eq!(drain(view, true), [Event::Reset(129)]);
+    submit(6, 0, 0., 0.);
+    set_inactive(false);
+    assert_eq!(output_transition(), None);
+    submit(6, 1, 0., 0.);
+    assert_eq!(output_transition(), Some(false));
+    assert_eq!(output_transition(), None);
+}
+
+#[cfg(target_os = "ios")]
+pub fn audio_stats() -> [f32; 3] {
+    horizon_client_render::audio::phone_audio_stats()
+}

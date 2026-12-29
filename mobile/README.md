@@ -89,3 +89,31 @@ Passing package validation does not guarantee runtime or dependency compatibilit
 
 In the in-game server form, press Return to lower the software keyboard.
 The keyboard icon next to Home hides or reopens it while a field has focus.
+
+### Build 15 audio and lifecycle checks
+
+The launcher and Horizon share one iOS process. Performance → App session
+shows a random ID kept only in memory. Returning to the launcher or resuming
+an app still in memory keeps the ID. After saving your world and swiping
+RustCraft away in the app switcher, reopening it should show a new ID.
+A fresh ID also appears if iOS reclaims the app. Remote servers run independently.
+
+On suspension, RustCraft releases held input, requests an audio output pause
+and stops scheduling game frames until activation. Returning to the launcher
+pauses output and stops the hidden title animation. In-world sessions can
+still service network traffic and pending saves. Save and quit the world
+before force-quitting the app.
+
+Non-looping streamed sounds keep the encoded file in memory and decode
+roughly one second at a time. Each worker combines adjacent blocks outside
+the mixer lock. The mixer keeps its fractional playback position when a
+window changes. Four buffered workers are allowed, separate from the two
+full-clip workers used for looping streams. The static cache has a 32 MiB
+eviction target. Active voices may retain samples beyond that target.
+
+The diagnostics audio row shows the current buffered worker count, the last
+worker's time to attach its first block (including file read), and cumulative
+worker admission or effects queue refusals. These are not speaker latency or
+an underrun count. To compare builds, use the same world, camera route,
+settings and starting thermal state. Check first playback, overlapping
+effects, background and return, paused playback, and travel into new chunks.

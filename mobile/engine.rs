@@ -309,3 +309,15 @@ pub unsafe extern "C" fn rc_mod_id(path: *const c_char, output: *mut c_char, cap
     }
     valid && n == message.len()
 }
+
+/// # Safety
+/// out must reference at least three writable floats.
+#[no_mangle]
+pub unsafe extern "C" fn rc_audio_stats(out: *mut f32) {
+    if out.is_null() { return; }
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    let values = horizon_game::ios_input::audio_stats();
+    #[cfg(not(all(feature = "client", target_os = "ios")))]
+    let values = [0f32; 3];
+    unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()); }
+}
