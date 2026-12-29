@@ -19,6 +19,9 @@ pub enum Event {
 struct State {
     callback: Option<Overlay>,
     view: Option<(usize, bool)>,
+    shortcuts: [u8; 4],
+    smooth: bool,
+    carry: (f64, f64),
     held: u32,
     delivered: u32,
     flying: bool,
@@ -77,6 +80,7 @@ impl State {
     }
 
     fn reset(&mut self) {
+        self.carry = (0., 0.);
         self.queue.clear();
         self.held = 0;
         self.queue.push(Event::Reset(self.delivered));
@@ -137,6 +141,13 @@ pub(crate) fn show_launcher(view: *mut c_void) {
 
 pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
     STATE.with_borrow_mut(|s| {
+        if kind == 8 {
+            if let Some(binding) = s.shortcuts.get_mut(mask as usize) {
+                *binding = x as u8;
+                s.smooth = y != 0.;
+            }
+            return;
+        }
         if kind == 6 {
             s.reset();
             s.launcher = mask == 0;
@@ -153,9 +164,16 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
         }
         match (kind, s.view.map(|v| v.1)) {
             (0, Some(true)) => {
-                s.buttons(mask & 0x9bf);
+                s.buttons(mask & 0xf09bf);
                 if x != 0.0 || y != 0.0 {
-                    s.queue.push(Event::Look(x, y));
+                    // Horizon consumes relative motion once per frame. Never
+                    // combine across a button, click or other ordered event.
+                    if let Some(Event::Look(dx, dy)) = s.queue.last_mut() {
+                        *dx += x;
+                        *dy += y;
+                    } else {
+                        s.queue.push(Event::Look(x, y));
+                    }
                 }
                 if mask & 64 != 0 {
                     s.queue.push(Event::Use);
@@ -224,6 +242,25 @@ pub(crate) fn drain_flight(view: *mut c_void, playing: bool, flying: bool) -> Ve
         let notify = changed || s.flying != flying;
         s.flying = flying;
         s.delivered = s.held;
+        if playing && s.smooth {
+            // Defer a quarter of the last uninterrupted motion to the next
+            // frame. Flush before ordered actions, never across a reset.
+            let (dx, dy) = std::mem::take(&mut s.carry);
+            if let Some(Event::Look(x, y)) = s.queue.last_mut() {
+                let tail = (*x * 0.25, *y * 0.25);
+                *x -= tail.0;
+                *y -= tail.1;
+                s.carry = tail;
+            }
+            if dx != 0. || dy != 0. {
+                if let Some(Event::Look(x, y)) = s.queue.first_mut() {
+                    *x += dx;
+                    *y += dy;
+                } else {
+                    s.queue.insert(0, Event::Look(dx, dy));
+                }
+            }
+        }
         (
             if notify { s.callback } else { None },
             std::mem::take(&mut s.queue),
@@ -676,4 +713,67 @@ fn suspension_releases_input_and_does_not_resume_behind_launcher() {
 #[cfg(target_os = "ios")]
 pub fn audio_stats() -> [f32; 3] {
     horizon_client_render::audio::phone_audio_stats()
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn return_to_launcher() {
+    if let Some(show) = STATE.with_borrow(|s| s.callback) {
+        show(std::ptr::null_mut(), 8);
+    }
+}
+
+fn shortcut_name(code: u8) -> Option<String> {
+    match code {
+        1..=12 => Some(format!("key.keyboard.f{code}")),
+        b'A'..=b'Z' | b'0'..=b'9' => Some(format!("key.keyboard.{}", char::from(code.to_ascii_lowercase()))),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn hotkey(slot: usize) -> Option<winit::keyboard::KeyCode> {
+    let code = STATE.with_borrow(|s| s.shortcuts[slot]);
+    horizon_client::keybinds::key_code(&shortcut_name(code)?)
+}
+
+#[test]
+fn hotkeys_and_look_preserve_button_order() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    submit(8, 0, 3., 0.);
+    assert_eq!(shortcut_name(STATE.with_borrow(|s| s.shortcuts[0])).as_deref(), Some("key.keyboard.f3"));
+    assert_eq!(shortcut_name(b'K').as_deref(), Some("key.keyboard.k"));
+    assert_eq!(shortcut_name(b'7').as_deref(), Some("key.keyboard.7"));
+    assert_eq!(shortcut_name(0), None);
+    let key = 1 << 16;
+    submit(0, 0, 1., 2.);
+    submit(0, 0, 2., -1.);
+    submit(0, key, 0., 0.);
+    submit(0, key, -1., 1.);
+    submit(0, 0, 0., 0.);
+    assert_eq!(drain(v, true), [
+        Event::Look(3., 1.), Event::Buttons(0, key),
+        Event::Look(-1., 1.), Event::Buttons(key, 0)
+    ]);
+    submit(0, 1 << 19, 0., 0.);
+    drain(v, true);
+    assert_eq!(drain(v, false), [Event::Reset(1 << 19)]);
+}
+
+#[test]
+fn smoothing_preserves_turn_distance_and_stops_on_reset() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    submit(8, 0, 3., 1.);
+    submit(0, 0, 8., -4.);
+    assert_eq!(drain(v, true), [Event::Look(6., -3.)]);
+    submit(0, 0, 4., 0.);
+    assert_eq!(drain(v, true), [Event::Look(5., -1.)]);
+    assert_eq!(drain(v, true), [Event::Look(1., 0.)]);
+    assert!(drain(v, true).is_empty());
+    submit(0, 0, 8., -4.);
+    drain(v, true);
+    submit(3, 0, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Reset(0)]);
+    assert!(drain(v, true).is_empty());
 }

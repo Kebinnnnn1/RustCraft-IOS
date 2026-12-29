@@ -117,3 +117,19 @@ worker admission or effects queue refusals. These are not speaker latency or
 an underrun count. To compare builds, use the same world, camera route,
 settings and starting thermal state. Check first playback, overlapping
 effects, background and return, paused playback, and travel into new chunks.
+
+### Build 16 controls
+
+On iOS, Quit on the title screen returns to the RustCraft launcher. Use
+Save and Quit in a local world before leaving. The title shortcut keeps the
+game process loaded and does not close a world or terminate iOS.
+
+Open Controls → Edit layout. F3 is the first shortcut. Tap a + or choose
+Hotkey 1–4, then select F1–F12, A–Z, 0–9 or Off. Match the key configured by
+your mod in Horizon. Drag and resize each shortcut, then tap Save. The test
+screen identifies presses without sending them to the game. In play, key
+press and release events also reach Horizon's mod input hooks.
+
+Settings → Split controls → Smooth camera turns is off by default. It carries
+25% of the final uninterrupted look motion into the next redraw. Compare a
+slow pan with smoothing on and off under the same render settings.

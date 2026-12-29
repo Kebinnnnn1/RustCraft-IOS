@@ -41,7 +41,7 @@ pub extern "C" fn rc_gesture(
     if cancelled || previous >= 3 || !elapsed.is_finite() || !distance.is_finite() {
         return 4;
     }
-    if previous == 1 || (previous == 0 && distance >= 10.) {
+    if previous == 1 || (previous == 0 && distance >= 6.) {
         return if ended { 4 } else { 1 };
     }
     if previous == 2 || elapsed >= 0.350 {
@@ -60,7 +60,7 @@ mod tests {
     #[test]
     fn tap_swipe_and_hold_are_exclusive() {
         assert_eq!(rc_gesture(0, 0.2, 4., true, false), 3);
-        assert_eq!(rc_gesture(0, 0.1, 10., false, false), 1);
+        assert_eq!(rc_gesture(0, 0.1, 6., false, false), 1);
         assert_eq!(rc_gesture(1, 0.8, 30., true, false), 4);
         assert_eq!(rc_gesture(0, 0.35, 1., false, false), 2);
         assert_eq!(rc_gesture(2, 0.9, 15., true, false), 4);

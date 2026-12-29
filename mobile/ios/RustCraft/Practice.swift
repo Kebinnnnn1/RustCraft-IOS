@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 private struct Placement: Codable {
+    var shortcut: String?
     var center: CGPoint?
     var scale: Double = 1
 }
@@ -20,6 +21,7 @@ private struct Pad {
     let spacing: CGFloat
     let mirrored: Bool
     let flying: Bool
+    let active: [UInt32]
     let buttons: Bool
     var sign: CGFloat { mirrored ? -1 : 1 }
 
@@ -36,9 +38,15 @@ private struct Pad {
         mirrored = leftHand
         self.flying = flying
         self.buttons = buttons
+        let base = Self.keys.prefix(buttons ? 9 : 7).map { $0 == 128 && flying ? UInt32(4096) : $0 }
+        active = base + Self.slots.filter { Self.binding($0, layout) != "Off" }
     }
 
     private func standard(_ key: UInt32) -> CGPoint {
+        if let i = Self.slots.firstIndex(of: key) {
+            let step = min(48, size.width / 10)
+            return CGPoint(x: size.width / 2 + (CGFloat(i) - 1.5) * step, y: 58 + step / 2)
+        }
         if let i = Self.utilities.firstIndex(of: key) {
             return CGPoint(x: size.width / 2 + (CGFloat(i) - 1.5) * min(52, size.width / 4), y: 32)
         }
@@ -60,16 +68,29 @@ private struct Pad {
     static let icons = ["chevron.up", "chevron.down", "chevron.left", "chevron.right",
                         "arrow.up.to.line", "arrow.down.to.line", "figure.run", "hammer.fill", "hand.tap.fill"]
     static let utilities: [UInt32] = [8192, 16384, 1024, 512]
-    static let all = keys + [4096] + utilities
-    static let names = ["Forward", "Back", "Left", "Right", "Jump", "Sneak", "Sprint",
-                        "Attack", "Use / place", "Descend", "Previous slot", "Next slot", "Inventory", "Pause"]
-    static let symbols = icons + ["arrow.down", "chevron.left", "chevron.right", "shippingbox.fill", "pause.fill"]
+    static let slots: [UInt32] = [65536, 131072, 262144, 524288]
+    static let all = keys + [4096] + utilities + slots
+    static let choices = ["Off"] + (1...12).map { "F" + String($0) }
+        + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".map { String($0) }
 
-    var active: [UInt32] {
-        Self.keys.prefix(buttons ? 9 : 7).map { $0 == 128 && flying ? 4096 : $0 }
+    static func binding(_ slot: UInt32, _ layout: LayoutMap) -> String {
+        layout[slot]?.shortcut ?? (slot == slots.first ? "F3" : "Off")
     }
 
+    func shortcutLabel(_ key: UInt32) -> String? {
+        guard Self.slots.contains(key) else { return nil }
+        let value = Self.binding(key, layout)
+        return value == "Off" ? "+" : value
+    }
+    static let names = ["Forward", "Back", "Left", "Right", "Jump", "Sneak", "Sprint",
+                        "Attack", "Use / place", "Descend", "Previous slot", "Next slot", "Inventory", "Pause",
+                        "Hotkey 1", "Hotkey 2", "Hotkey 3", "Hotkey 4"]
+    static let symbols = icons + ["arrow.down", "chevron.left", "chevron.right", "shippingbox.fill", "pause.fill"]
+
     func side(_ key: UInt32) -> CGFloat {
+        if Self.slots.contains(key) {
+            return min(size.height, min(44, size.width / 11) * CGFloat(layout[key]?.scale ?? 1))
+        }
         let base = Self.utilities.contains(key) ? min(44, size.width / 5) : spacing * 0.92
         return min(size.width, size.height, base * CGFloat(layout[key]?.scale ?? 1))
     }
@@ -168,6 +189,8 @@ private final class TouchPlane: UIView {
             if id == camera {
                 distance = max(distance, hypot(p.x - origin.x, p.y - origin.y))
                 gesture = pad.buttons ? 1 : rc_gesture(gesture, Float(touch.timestamp - start), Float(distance), false, false)
+                // Do not replay the pre-drag dead zone as one large turn.
+                if gesture == 0 { last = p }
                 if gesture != 0 {
                     dx = p.x - last.x
                     dy = p.y - last.y
@@ -228,19 +251,25 @@ private struct MultiTouch: UIViewRepresentable {
 private struct ControlIcon: View {
     let key: UInt32
     let side: CGFloat
+    var shortcut: String? = nil
     var selected = false
     var opacity = 0.78
 
     var body: some View {
         let index = Pad.all.firstIndex(of: key)!
         let shape = RoundedRectangle(cornerRadius: side * 0.26)
-        Image(systemName: Pad.symbols[index])
-            .font(.system(size: side * 0.4, weight: .bold))
+        Group {
+            if let shortcut {
+                Text(shortcut).font(.system(size: side * 0.34, weight: .bold, design: .rounded))
+            } else {
+                Image(systemName: Pad.symbols[index]).font(.system(size: side * 0.4, weight: .bold))
+            }
+        }
             .frame(width: side, height: side)
             .background(selected ? Color.ember : Color.ink.opacity(opacity), in: shape)
             .overlay(shape.stroke(.white.opacity(0.6)))
             .contentShape(Rectangle())
-            .accessibilityLabel(Pad.names[index])
+            .accessibilityLabel(shortcut ?? Pad.names[index])
     }
 }
 
@@ -249,7 +278,6 @@ struct LayoutEditor: View {
     @AppStorage("controlLayout") private var saved = Data()
     @AppStorage("buttonScale") private var scale = 1.0
     @AppStorage("leftHand") private var mirrored = false
-    @AppStorage("actionButtons") private var buttons = false
     @State private var draft: LayoutMap = [:]
     @State private var selected: UInt32 = 16
     @State private var start: CGPoint?
@@ -272,8 +300,8 @@ struct LayoutEditor: View {
                     dismiss()
                 }.bold()
             }
-            Text(buttons ? "Drag or tap empty space to move. Descend replaces Sneak in flight." :
-                 "Drag or tap empty space to move. Attack and Use require Buttons mode.")
+            Text(Pad.slots.contains(selected) ? "Choose a key below. Off hides this button during play." :
+                 "Drag to move. Select a + to add a hotkey.")
                 .font(.caption).multilineTextAlignment(.center)
             GeometryReader { proxy in
                 let screen = UIScreen.main.bounds.size
@@ -291,7 +319,23 @@ struct LayoutEditor: View {
                     }
                 }.pickerStyle(.menu)
                 Spacer()
-                Button("Reset button") { draft[selected] = nil }
+                if Pad.slots.contains(selected) {
+                    Picker("Key", selection: Binding(
+                        get: { Pad.binding(selected, draft) },
+                        set: { draft[selected, default: Placement()].shortcut = $0 }
+                    )) {
+                        ForEach(Pad.choices, id: \.self) { key in
+                            Text(key).tag(key)
+                                .disabled(key != "Off" && Pad.slots.contains {
+                                    $0 != selected && Pad.binding($0, draft) == key
+                                })
+                        }
+                    }.pickerStyle(.menu)
+                }
+                Button("Reset button") {
+                    let binding = draft[selected]?.shortcut
+                    draft[selected] = binding.map { Placement(shortcut: $0) }
+                }
             }
             HStack {
                 Slider(value: factor, in: 0.6...2, step: 0.05).accessibilityLabel("Button size")
@@ -320,7 +364,7 @@ struct LayoutEditor: View {
                 }
             Image(systemName: "plus").allowsHitTesting(false)
             ForEach(Pad.all, id: \.self) { key in
-                ControlIcon(key: key, side: pad.side(key), selected: selected == key)
+                ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key), selected: selected == key)
                     .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("pad"))
                         .onChanged { drag in
                             selected = key
@@ -341,11 +385,13 @@ struct LayoutEditor: View {
 
 struct Practice: View {
     @AppStorage("controlLayout") private var saved = Data()
+    @State private var layout: LayoutMap = [:]
     @State private var editing = false
     var live = false
     var flying = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @AppStorage("smoothLook") private var smoothLook = false
     @AppStorage("sensitivity") private var sensitivity = 1.0
     @AppStorage("opacity") private var opacity = 0.78
     @AppStorage("buttonScale") private var scale = 1.0
@@ -367,14 +413,14 @@ struct Practice: View {
             }
             GeometryReader { proxy in
                 let pad = Pad(size: proxy.size, scale: scale, leftHand: mirrored, flying: flying,
-                              buttons: actionButtons, layout: placements(saved))
+                              buttons: actionButtons, layout: layout)
                 ForEach(pad.active, id: \.self) { key in
-                    ControlIcon(key: key, side: pad.side(key),
+                    ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key),
                                 selected: held & (key == 4096 ? 128 : key) != 0, opacity: opacity)
                         .position(pad.position(key)).allowsHitTesting(false)
                 }
                 MultiTouch(pad: pad) { mask, dx, dy, tap in
-                    held = mask
+                    if held != mask { held = mask }
                     if live {
                         // Horizon applies the game mouse sensitivity and draws its own crosshair.
                         rc_client_input(0, mask | (tap ? 64 : 0), Double(dx) * sensitivity,
@@ -383,7 +429,9 @@ struct Practice: View {
                     }
                     let frame = rc_split_input(mask, Float(dx), Float(invert ? -dy : dy), Float(sensitivity) * 0.004)
 
-                    if tap || mask & 2048 != 0 { result = "Use / place" }
+                    if let slot = Pad.slots.first(where: { mask & $0 != 0 }) {
+                        result = "Hotkey " + Pad.binding(slot, pad.layout)
+                    } else if tap || mask & 2048 != 0 { result = "Use / place" }
                     else if mask & 128 != 0 { result = flying ? "Descend" : "Sneaking" }
                     else if frame.actions & 32 != 0 { result = "Attack / mine" }
                     else if dx != 0 || dy != 0 { result = "Look" }
@@ -399,7 +447,7 @@ struct Practice: View {
                             default: rc_client_input(2, key, 0, 0)
                             }
                         } label: {
-                            ControlIcon(key: key, side: pad.side(key), opacity: opacity)
+                            ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key), opacity: opacity)
                         }.position(pad.position(key))
                     }
                 }
@@ -426,6 +474,15 @@ struct Practice: View {
             }.padding(10)
         }.buttonStyle(.plain).foregroundStyle(.white).statusBarHidden()
             .fullScreenCover(isPresented: $editing) { LayoutEditor() }
+            .onChange(of: saved, initial: true) { _, data in
+                layout = placements(data)
+                guard live else { return }
+                for (index, slot) in Pad.slots.enumerated() {
+                    let key = Pad.binding(slot, layout)
+                    let code = key.count == 1 ? Int(key.utf8.first ?? 0) : (Int(key.dropFirst()) ?? 0)
+                    rc_client_input(8, UInt32(index), Double(code), smoothLook ? 1 : 0)
+                }
+            }
             .onChange(of: actionButtons) { _, _ in
                 held = 0
                 result = ""

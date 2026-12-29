@@ -173,6 +173,7 @@ enum RustCraftApp {
                         switch phase {
                         case 4: EngineLaunch.loadingResources()
                         case 5: EngineLaunch.started()
+                        case 8: ClientOverlay.shared.launcher = true
                         case 6, 7: ClientOverlay.shared.rotate(landscape: phase == 6)
                         default: break
                         }

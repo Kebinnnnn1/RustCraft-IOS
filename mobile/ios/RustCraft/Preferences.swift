@@ -81,6 +81,7 @@ struct Preferences: View {
     @AppStorage("player") private var player = "Player"
     @State private var clientStatus = "Checking Horizon…"
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("smoothLook") private var smoothLook = false
     @AppStorage("sensitivity") private var sensitivity = 1.0
     @AppStorage("opacity") private var opacity = 0.78
     @State private var editingLayout = false
@@ -97,6 +98,9 @@ struct Preferences: View {
                         .fullScreenCover(isPresented: $editingLayout) { LayoutEditor() }
                     Toggle("Left-handed layout", isOn: $leftHand)
                     Toggle("Invert vertical look", isOn: $invert)
+                    Toggle("Smooth camera turns", isOn: $smoothLook)
+                    Text("Spreads some motion over the next frame. Leave off for immediate response.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Picker("Attack and use", selection: $actionButtons) {
                         Text("Touch screen").tag(false)
                         Text("Buttons").tag(true)
@@ -108,6 +112,7 @@ struct Preferences: View {
                     slider("Button size", value: $scale, range: 0.85...1.3)
                     slider("Button opacity", value: $opacity, range: 0.3...1)
                     Button("Restore defaults") {
+                        smoothLook = false
                         layout = Data()
                         sensitivity = 1; opacity = 0.78; scale = 1
                         leftHand = false; invert = false; actionButtons = false

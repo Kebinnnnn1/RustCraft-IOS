@@ -637,7 +637,7 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -596,14 +596,200 @@
+@@ -596,14 +596,222 @@
      }
  }
 
@@ -767,6 +767,28 @@
 +                            (held, 0)
 +                        }
 +                    };
++                    // Match Horizon's keyboard path, including debug handling
++                    // and the mod callback that mapped_key_event alone skips.
++                    for slot in 0..4 {
++                        let bit = 1u32 << (16 + slot);
++                        if (old ^ next) & bit == 0 { continue; }
++                        let Some(key) = crate::ios_input::hotkey(slot) else { continue };
++                        let down = next & bit != 0;
++                        if down { self.physical_keys.insert(key); }
++                        else { self.physical_keys.remove(&key); }
++                        self.with_user_input(true, |game| {
++                            use horizon_client::debug_keys::KeyAction;
++                            let action = if down { KeyAction::Press } else { KeyAction::Release };
++                            if !(down && game.screenshot_shortcut(key, false))
++                                && !game.debug_key(key, action)
++                                && !game.key_press_canceled(key, down, false)
++                                && let Err(error) = game.mapped_key_event(key, down, false)
++                            {
++                                game.error = Some(error);
++                            }
++                            game.socket_key_input(key, if down { "down" } else { "up" });
++                        });
++                    }
 +                    for (bit, button) in [(32, MouseButton::Left), (2048, MouseButton::Right)] {
 +                        if (old ^ next) & bit == 0 { continue; }
 +                        let down = next & bit != 0;
@@ -864,10 +886,16 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -660,6 +850,17 @@
+@@ -660,6 +850,23 @@
          self.previous = Instant::now();
      }
      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
++        // winit on iOS delivers RedrawRequested before AboutToWait. Drain
++        // touch motion before the frame that consumes it, once per redraw.
++        #[cfg(target_os = "ios")]
++        if matches!(&event, WindowEvent::RedrawRequested) && !crate::ios_input::launcher_visible() {
++            self.ios_events(event_loop);
++        }
 +        // UIKit sends Return as text. Keep logical focus so sync_ime doesn't
 +        // immediately reopen the keyboard or discard the edited server.
 +        #[cfg(target_os = "ios")]
@@ -900,13 +928,16 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +953,22 @@
+@@ -752,6 +953,25 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
 +        #[cfg(target_os = "ios")]
 +        {
-+            self.ios_events(event_loop);
++            // A hidden title has no redraws to service orientation requests.
++            if crate::ios_input::launcher_visible() {
++                self.ios_events(event_loop);
++            }
 +            if let Some(idle) = crate::ios_input::output_transition() {
 +                self.audio.phone_idle(idle);
 +            }
@@ -2339,3 +2370,28 @@
      pub fn new(root: &ResourceSource) -> Self {
          Self::with_device(root, "")
      }
+--- a/crates/horizon-client/src/game/world/world_session.rs
++++ b/crates/horizon-client/src/game/world/world_session.rs
+@@ -26,6 +26,10 @@
+         match action {
+             // A splitscreen player's title never ends the process (P1's does).
+             Action::Quit if self.options.split_guest => {}
++            #[cfg(target_os = "ios")]
++            Action::Quit if self.title.is_some() && self.pending_save.is_none() => {
++                crate::ios_input::return_to_launcher();
++            }
+             Action::Quit => {
+                 self.begin_closing_save(true)?;
+                 event_loop.set_control_flow(ControlFlow::Poll);
+--- a/crates/horizon-client/src/game/interface/startup_menu.rs
++++ b/crates/horizon-client/src/game/interface/startup_menu.rs
+@@ -861,6 +861,9 @@
+
+     fn menu_action(&mut self, event_loop: &dyn EventLoopCtl, action: Action) {
+         match action {
++            #[cfg(target_os = "ios")]
++            Action::Quit => crate::ios_input::return_to_launcher(),
++            #[cfg(not(target_os = "ios"))]
+             Action::Quit => event_loop.exit(),
+             Action::Options => self.open_menu_options(Page::Main),
+             Action::Accessibility => self.open_menu_options(Page::Accessibility),
