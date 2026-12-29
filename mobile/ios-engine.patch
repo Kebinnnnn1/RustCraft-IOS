@@ -140,10 +140,16 @@
          let max_side = device.limits().max_texture_dimension_2d;
          let configured = match (&surface, configured) {
              (Some(_), Some(configured)) => Some(configured),
-@@ -6319,6 +6319,11 @@
+@@ -6319,6 +6319,17 @@
              );
          }
      }
++    #[cfg(target_os = "ios")]
++    pub fn discard_idle_uploads(&mut self) {
++        self.uploads.discard_idle();
++        self.section_uploads.discard_idle();
++    }
++
 +    #[cfg(target_os = "ios")]
 +    pub fn phone_world_size(&self) -> [u32; 2] {
 +        self.world_post.size().unwrap_or([self.config.width, self.config.height])
@@ -152,7 +158,7 @@
      pub fn section_count(&self) -> usize {
          self.sections.len()
      }
-@@ -16374,6 +16379,7 @@
+@@ -16374,6 +16385,7 @@
                  backend_order(api, "windows", "aarch64", true),
                  [Backends::default()]
              );
@@ -564,8 +570,10 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -598,4 +598,146 @@
-
+@@ -596,7 +596,154 @@
+     }
+ }
+ 
 +#[cfg(target_os = "ios")]
 +impl Game<'_> {
 +    fn ios_events(&mut self, event_loop: &ActiveEventLoop) {
@@ -709,9 +717,15 @@
 +}
 +
  impl ApplicationHandler for Game<'_> {
++    #[cfg(target_os = "ios")]
++    fn memory_warning(&mut self, _: &ActiveEventLoop) {
++        if let Some(r) = self.renderer.as_mut() { r.discard_idle_uploads(); }
++    }
++
      fn resumed(&mut self, event_loop: &ActiveEventLoop) {
          if self.window.is_some() {
-@@ -604,6 +746,7 @@
+             return;
+@@ -604,6 +751,7 @@
          debug_keys::warm_debug_cpu();
          // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
          let fullscreen = self.settings.fullscreen || self.options.fullscreen;
@@ -719,7 +733,7 @@
          let size = self.options.window_size.map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes =
-@@ -620,10 +763,14 @@
+@@ -620,10 +768,14 @@
          self.unclaimed_window = agent_started && !self.options.offscreen;
          // `--offscreen` renders into a texture: its window would only show white.
          let window_step = startup::step("window.create");
@@ -736,7 +750,7 @@
                  .with_visible(!self.options.offscreen)
                  .with_active(!agent_started),
          ) {
-@@ -652,7 +799,7 @@
+@@ -652,7 +804,7 @@
                  return;
              }
          }
@@ -745,7 +759,7 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -682,7 +829,7 @@
+@@ -682,7 +834,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -754,7 +768,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +837,7 @@
+@@ -690,7 +842,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -763,7 +777,7 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +899,8 @@
+@@ -752,6 +904,8 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1016,7 +1030,24 @@
          game.window = Some(window);
          game.world_renderer_ready = true;
          game.fullscreen = self.fullscreen;
-@@ -489,6 +573,19 @@
+@@ -459,6 +543,16 @@
+     Ready(Box<dyn GameApp<'static>>),
+ }
+ impl ApplicationHandler for App {
++    #[cfg(target_os = "ios")]
++    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
++        match self {
++            App::Loading(loading) => {
++                if let Some(r) = loading.renderer.as_mut() { r.discard_idle_uploads(); }
++            }
++            App::Ready(game) => game.memory_warning(event_loop),
++        }
++    }
++
+     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+         match self {
+             App::Loading(loading) => loading.resumed(event_loop),
+@@ -489,6 +583,19 @@
                  return;
              }
              App::Loading(loading) => {
@@ -1036,7 +1067,7 @@
                  loading.about_to_wait(event_loop);
                  if loading.error.is_some() {
                      event_loop.exit();
-@@ -511,7 +608,11 @@
+@@ -511,7 +618,11 @@
          };
          match step {
              Step::Waiting => {}
@@ -1209,8 +1240,45 @@
          self.describe_for_crashes();
          if let Err(e) = fs::write(path, self.serialize()) {
              log::warn!("Horizon: options.txt is not saved: {e}");
+--- a/crates/horizon-client/src/game/entities/passengers.rs
++++ b/crates/horizon-client/src/game/entities/passengers.rs
+@@ -144,11 +144,24 @@
+             }
+             return;
+         }
+-        // Entity.baseTick.
++        // Fold the mounted check into the existing cooldown pass.
++        let mut mounted = false;
+         for m in &mut self.mobs {
++            mounted |= m.extra.mount.is_some();
+             if m.extra.boarding_cooldown > 0 {
+                 m.extra.boarding_cooldown -= 1;
+             }
++        }
++        // With no mob mounts the riding map must be empty. Clear stale
++        // rider flags and still position player and saved passengers.
++        if !mounted {
++            for m in &mut self.mobs {
++                m.extra.rider = None;
++                m.ai.body.mob_passenger = false;
++            }
++            self.position_riders();
++            if self.remote.is_none() { self.position_saved_passengers(); }
++            return;
+         }
+         let boats: std::collections::HashSet<u32> = self.boats.iter().map(|b| b.id).collect();
+         let carts: std::collections::HashSet<u32> = self.carts.iter().map(|c| c.id).collect();
 --- a/crates/horizon-client/src/game/world/world_update.rs
 +++ b/crates/horizon-client/src/game/world/world_update.rs
+@@ -41,7 +41,7 @@
+     /// chunks loaded this frame: a value equal to its item's prototype in this
+     /// world's item table leaves the patch (`BlockEntity::clean_stacks`).
+     pub(in crate::game) fn clean_loaded_stacks(&mut self) {
+-        if self.remote.is_some() {
++        if self.remote.is_some() || self.world.loaded_chunks.is_empty() {
+             return;
+         }
+         let prototypes = self.items().component_defaults.clone();
 @@ -314,6 +314,8 @@
              .extra
              .extend(waiting.into_iter().map(|chunk| (chunk, 0)));
@@ -1241,6 +1309,24 @@
                  let started = Instant::now();
                  let upload_span = horizon_client::spans::guard("upload_queue");
                  while !pending.is_empty() {
+--- a/crates/horizon-client-render/src/gfx/upload.rs
++++ b/crates/horizon-client-render/src/gfx/upload.rs
+@@ -169,6 +169,15 @@
+         let start = chunk.allocate(size, alignment);
+         chunk.buffer.slice(start..start + size)
+     }
++    // Keep active and in-flight copies intact on a UIKit memory warning.
++    #[cfg(target_os = "ios")]
++    pub(super) fn discard_idle(&mut self) {
++        self.receive_chunks();
++        if !self.free_chunks.is_empty() {
++            super::arena::free_later(self.free_chunks.drain(..).map(|c| c.buffer).collect());
++        }
++    }
++
+     fn receive_chunks(&mut self) {
+         let receiver = self
+             .receiver
 --- a/crates/horizon-client-render/src/streaming.rs
 +++ b/crates/horizon-client-render/src/streaming.rs
 @@ -1001,6 +1001,8 @@
