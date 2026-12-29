@@ -418,6 +418,24 @@ private enum ResourceSource: String, Identifiable {
     var id: String { rawValue }
 }
 
+// A reference shared by the delegate and onDismiss avoids reading a stale
+// SwiftUI selection when Files delivers a result during dismissal.
+@MainActor
+private final class PendingImport {
+    private var selection: (url: URL, source: ResourceSource, scoped: Bool)?
+
+    func receive(_ url: URL, source: ResourceSource) {
+        guard selection == nil else { return }
+        let scoped = source == .folder && url.startAccessingSecurityScopedResource()
+        selection = (url, source, scoped)
+    }
+
+    func take() -> (url: URL, source: ResourceSource, scoped: Bool)? {
+        defer { selection = nil }
+        return selection
+    }
+}
+
 private struct ResourcePicker: UIViewControllerRepresentable {
     let source: ResourceSource
     let finish: (URL?) -> Void
@@ -425,10 +443,10 @@ private struct ResourcePicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // Read in place with file coordination, including cloud-backed ZIPs.
+        // Files delivers a local copy for archives. Directories must open in place.
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: source == .zip ? [.zip] : [.folder],
-            asCopy: false)
+            asCopy: source == .zip)
         picker.allowsMultipleSelection = false
         picker.delegate = context.coordinator
         return picker
@@ -456,10 +474,11 @@ struct Launcher: View {
     @ObservedObject private var client = ClientOverlay.shared
     @State private var chooseResources = false
     @State private var picker: ResourceSource?
-    @MainActor private func importSelection(_ url: URL, source: ResourceSource) {
-        guard !importing else { return }
+    @State private var pendingImport = PendingImport()
+
+    @MainActor private func importSelection() {
+        guard let (url, source, scoped) = pendingImport.take() else { return }
         let archive = source == .zip
-        let scoped = url.startAccessingSecurityScopedResource()
         let idle = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         let progress = Progress(totalUnitCount: 3)
@@ -476,6 +495,8 @@ struct Launcher: View {
             }
             do {
                 try await Task.detached(priority: .userInitiated) {
+                    // Delete only the temporary archive provided by asCopy.
+                    defer { if archive { try? FileManager.default.removeItem(at: url) } }
                     try Disk.installResources(url, zipped: archive, progress: progress)
                     guard Disk.hasClientResources else {
                         throw ImportFailure("The installed resources failed verification.")
@@ -671,9 +692,9 @@ struct Launcher: View {
         } message: {
             Text("Select the 26.4 resources ZIP, or go inside the 26.4 folder and tap Open without selecting a file.")
         }
-        .fullScreenCover(item: $picker) { source in
+        .fullScreenCover(item: $picker, onDismiss: importSelection) { source in
             ResourcePicker(source: source) { url in
-                if let url { importSelection(url, source: source) }
+                if let url { pendingImport.receive(url, source: source) }
                 picker = nil
             }
             .ignoresSafeArea()
