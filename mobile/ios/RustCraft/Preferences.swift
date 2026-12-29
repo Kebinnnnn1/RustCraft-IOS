@@ -106,7 +106,7 @@ struct Preferences: View {
                         Text("Buttons").tag(true)
                     }.pickerStyle(.segmented)
                     Text(actionButtons ? "Drag to aim. Use the Attack and Use buttons to mine or place." : "Drag to aim, tap to use or place, and hold to mine.")
-                    Text("Tap the Sneak button to toggle Sneak. In flight, hold the down arrow to descend.")
+                    Text("In Edit layout, drag to move, pinch to resize, or tap a button for Normal or Toggle mode. Use + to add a hotkey. Sneak defaults to Toggle and Descend to Normal.")
                         .font(.footnote).foregroundStyle(.secondary)
                     slider("Sensitivity", value: $sensitivity, range: 0.25...2.5)
                     slider("Button size", value: $scale, range: 0.85...1.3)

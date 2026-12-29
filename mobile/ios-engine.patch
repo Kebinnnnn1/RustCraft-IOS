@@ -769,7 +769,7 @@
 +                    };
 +                    // Match Horizon's keyboard path, including debug handling
 +                    // and the mod callback that mapped_key_event alone skips.
-+                    for slot in 0..4 {
++                    for slot in 0..16 {
 +                        let bit = 1u32 << (16 + slot);
 +                        if (old ^ next) & bit == 0 { continue; }
 +                        let Some(key) = crate::ios_input::hotkey(slot) else { continue };

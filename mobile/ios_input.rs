@@ -19,7 +19,7 @@ pub enum Event {
 struct State {
     callback: Option<Overlay>,
     view: Option<(usize, bool)>,
-    shortcuts: [u8; 4],
+    shortcuts: [u8; 16],
     smooth: bool,
     carry: (f64, f64),
     held: u32,
@@ -175,7 +175,7 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
         }
         match (kind, s.view.map(|v| v.1)) {
             (0, Some(true)) => {
-                s.buttons(mask & 0xf09bf);
+                s.buttons(mask & 0xffff_09bf);
                 if x != 0.0 || y != 0.0 {
                     // Horizon consumes relative motion once per frame. Never
                     // combine across a button, click or other ordered event.
@@ -796,4 +796,22 @@ fn smoothing_preserves_turn_distance_and_stops_on_reset() {
     submit(3, 0, 0., 0.);
     assert_eq!(drain(v, true), [Event::Reset(0)]);
     assert!(drain(v, true).is_empty());
+}
+
+#[test]
+fn highest_shortcut_can_stay_down_across_movement_and_reset() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    submit(8, 15, f64::from(b'Z'), 0.);
+    assert_eq!(STATE.with_borrow(|s| s.shortcuts[15]), b'Z');
+    let key = 1u32 << 31;
+    submit(0, key, 0., 0.);
+    submit(0, key | 1, 0., 0.);
+    submit(0, key, 0., 0.);
+    assert_eq!(drain(v, true), [
+        Event::Buttons(0, key), Event::Buttons(key, key | 1),
+        Event::Buttons(key | 1, key),
+    ]);
+    submit(3, 0, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Reset(key)]);
 }

@@ -118,18 +118,35 @@ an underrun count. To compare builds, use the same world, camera route,
 settings and starting thermal state. Check first playback, overlapping
 effects, background and return, paused playback, and travel into new chunks.
 
-### Build 16 controls
+### Touch controls
 
 On iOS, Quit on the title screen returns to the RustCraft launcher. Use
 Save and Quit in a local world before leaving. The title shortcut keeps the
 game process loaded and does not close a world or terminate iOS.
 
-Open Controls → Edit layout. F3 is the first shortcut. Tap a + or choose
-Hotkey 1–4, then select F1–F12, A–Z, 0–9 or Off. Match the key configured by
-your mod in Horizon. Drag and resize each shortcut, then tap Save. The test
+Open Controls → Edit layout. F3 is the first shortcut. Tap + or choose
+Hotkey 1–16, then select F1–F12, A–Z, 0–9 or Off. Match the key configured by
+your mod in Horizon. Drag to move, pinch to resize the selected control, or tap a button to edit
+its size, opacity and behavior. Normal releases on lift. Toggle stays down
+until tapped again. Pause, inventory and slot changes are single actions.
+Move the toolbar with the double arrow to reach covered buttons. Use the
+control menu to restore hidden buttons. Preview flying to position Descend
+separately from Sneak. Tap Done and then Save to commit the layout. The test
 screen identifies presses without sending them to the game. In play, key
 press and release events also reach Horizon's mod input hooks.
 
 Settings → Split controls → Smooth camera turns is off by default. It carries
 25% of the final uninterrupted look motion into the next redraw. Compare a
 slow pan with smoothing on and off under the same render settings.
+
+### Build 18 layout and diagnostics
+
+In Controls → Edit layout, tap a button to set its shape, background, opacity
+and border width. Set the border to zero to remove it. The default top row
+groups F3 with the slot, inventory and pause buttons. Saved positions take
+precedence over defaults.
+
+Select Diagnostics from the editor menu. Drag the panel or pinch to resize it,
+then tap Save. Restore automatic placement returns it to the left of the top
+row or below the row on narrow screens. Enable Show gameplay diagnostics in
+Performance. The panel passes touches through to the game.

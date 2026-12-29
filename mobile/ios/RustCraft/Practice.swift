@@ -1,7 +1,32 @@
 import SwiftUI
 import UIKit
 
+private enum ButtonShape: String, Codable, CaseIterable {
+    case rounded, square, circle
+}
+
+private enum ButtonFill: String, Codable, CaseIterable {
+    case ink, black, blue, green, purple, clear
+
+    var color: Color {
+        switch self {
+        case .ink: return .ink
+        case .black: return .black
+        case .blue: return .blue
+        case .green: return .green
+        case .purple: return .purple
+        case .clear: return .clear
+        }
+    }
+}
+
 private struct Placement: Codable {
+    var shape: ButtonShape?
+    var fill: ButtonFill?
+    var border: Double?
+    var hidden: Bool?
+    var opacity: Double?
+    var toggle: Bool?
     var shortcut: String?
     var center: CGPoint?
     var scale: Double = 1
@@ -18,6 +43,7 @@ private struct Pad {
     let layout: LayoutMap
     let move: CGPoint
     let action: CGPoint
+    var strideSize: CGFloat { spacing * 0.95 }
     let spacing: CGFloat
     let mirrored: Bool
     let flying: Bool
@@ -39,22 +65,29 @@ private struct Pad {
         self.flying = flying
         self.buttons = buttons
         let base = Self.keys.prefix(buttons ? 9 : 7).map { $0 == 128 && flying ? UInt32(4096) : $0 }
-        active = base + Self.slots.filter { Self.binding($0, layout) != "Off" }
+        let shortcuts = Self.slots.filter { Self.binding($0, layout) != "Off" }
+        active = (base + shortcuts).filter { layout[$0]?.hidden != true }
     }
 
     private func standard(_ key: UInt32) -> CGPoint {
-        if let i = Self.slots.firstIndex(of: key) {
+        let gap = min(48, size.width / 5)
+        if key == Self.slots.first {
+            return CGPoint(x: size.width / 2 + 2 * gap, y: 32)
+        }
+        if let index = Self.slots.firstIndex(of: key) {
+            let i = index - 1
             let step = min(48, size.width / 10)
-            return CGPoint(x: size.width / 2 + (CGFloat(i) - 1.5) * step, y: 58 + step / 2)
+            return CGPoint(x: size.width / 2 + (CGFloat(i % 4) - 1.5) * step,
+                           y: 58 + (CGFloat(i / 4) + 0.5) * step)
         }
         if let i = Self.utilities.firstIndex(of: key) {
-            return CGPoint(x: size.width / 2 + (CGFloat(i) - 1.5) * min(52, size.width / 4), y: 32)
+            return CGPoint(x: size.width / 2 + (CGFloat(i) - 2) * gap, y: 32)
         }
         switch key {
-        case 1: return CGPoint(x: move.x, y: move.y - spacing)
-        case 2: return CGPoint(x: move.x, y: move.y + spacing)
-        case 4: return CGPoint(x: move.x - spacing, y: move.y)
-        case 8: return CGPoint(x: move.x + spacing, y: move.y)
+        case 1: return CGPoint(x: move.x, y: move.y - strideSize)
+        case 2: return CGPoint(x: move.x, y: move.y + strideSize)
+        case 4: return CGPoint(x: move.x - strideSize, y: move.y)
+        case 8: return CGPoint(x: move.x + strideSize, y: move.y)
         case 16: return action
         case 32: return CGPoint(x: action.x, y: action.y - spacing)
         case 2048: return CGPoint(x: action.x - 1.12 * spacing * sign, y: action.y)
@@ -68,8 +101,9 @@ private struct Pad {
     static let icons = ["chevron.up", "chevron.down", "chevron.left", "chevron.right",
                         "arrow.up.to.line", "arrow.down.to.line", "figure.run", "hammer.fill", "hand.tap.fill"]
     static let utilities: [UInt32] = [8192, 16384, 1024, 512]
-    static let slots: [UInt32] = [65536, 131072, 262144, 524288]
-    static let all = keys + [4096] + utilities + slots
+    static let slots: [UInt32] = (16..<32).map { UInt32(1) << $0 }
+    static let stats: UInt32 = 32768
+    static let all: [UInt32] = keys + [4096] + utilities + slots + [stats]
     static let choices = ["Off"] + (1...12).map { "F" + String($0) }
         + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".map { String($0) }
 
@@ -82,9 +116,9 @@ private struct Pad {
         let value = Self.binding(key, layout)
         return value == "Off" ? "+" : value
     }
-    static let names = ["Forward", "Back", "Left", "Right", "Jump", "Sneak", "Sprint",
-                        "Attack", "Use / place", "Descend", "Previous slot", "Next slot", "Inventory", "Pause",
-                        "Hotkey 1", "Hotkey 2", "Hotkey 3", "Hotkey 4"]
+    static let names: [String] = ["Forward", "Back", "Left", "Right", "Jump", "Sneak", "Sprint",
+                        "Attack", "Use / place", "Descend", "Previous slot", "Next slot", "Inventory", "Pause"]
+        + (1...16).map { "Hotkey " + String($0) } + ["Diagnostics"]
     static let symbols = icons + ["arrow.down", "chevron.left", "chevron.right", "shippingbox.fill", "pause.fill"]
 
     func side(_ key: UInt32) -> CGFloat {
@@ -95,13 +129,39 @@ private struct Pad {
         return min(size.width, size.height, base * CGFloat(layout[key]?.scale ?? 1))
     }
 
+    // Fit the readout to the left of the five default toolbar buttons.
+    var statsScale: CGFloat {
+        let lane = size.width / 2 - 2 * min(48, size.width / 5) - 36
+        let preferred = layout[Self.stats].map { CGFloat($0.scale) } ?? min(1, max(0.75, lane / 320))
+        return max(0, min(preferred, size.width / 320, size.height / 68))
+    }
+
     func position(_ key: UInt32) -> CGPoint {
+        if key == Self.stats {
+            let w = 160 * statsScale
+            let h = 34 * statsScale
+            let below = 2 * w + 12 > size.width / 2 - 2 * min(48, size.width / 5) - 22
+            let saved = layout[key]?.center
+            let x = saved.map { (mirrored ? 1 - $0.x : $0.x) * size.width } ?? (6 + w)
+            let y = saved.map { $0.y * size.height } ?? ((below ? 62 : 6) + h)
+            return CGPoint(x: min(max(w, x), size.width - w), y: min(max(h, y), size.height - h))
+        }
         var p = standard(key)
         if let unit = layout[key]?.center {
             p = CGPoint(x: (mirrored ? 1 - unit.x : unit.x) * size.width, y: unit.y * size.height)
         }
         let r = side(key) / 2
         return CGPoint(x: min(max(r, p.x), size.width - r), y: min(max(r, p.y), size.height - r))
+    }
+
+    static func toggles(_ key: UInt32, in layout: LayoutMap) -> Bool {
+        layout[key]?.toggle ?? (key == 128)
+    }
+
+    var toggleMask: UInt32 {
+        active.reduce(UInt32(0)) { mask, key in
+            Self.toggles(key, in: layout) ? mask | (key == 4096 ? 128 : key) : mask
+        }
     }
 
     func hit(_ p: CGPoint) -> UInt32 {
@@ -113,17 +173,17 @@ private struct Pad {
             }
         }
         guard spacing > 0 else { return 0 }
-        let x = (p.x - move.x) / spacing
-        let y = (p.y - move.y) / spacing
+        let x = (p.x - move.x) / strideSize
+        let y = (p.y - move.y) / strideSize
         guard abs(x) <= 1.55 && abs(y) <= 1.55 else { return 0 }
-        if abs(x) <= 0.48 && abs(y) <= 0.48 { return flying || layout[128] != nil ? 0 : 128 }
+        if abs(x) <= 0.48 && abs(y) <= 0.48 { return flying || !active.contains(128) || layout[128]?.center != nil ? 0 : 128 }
         var held: UInt32 = 0
         if x > 0.48 { held |= 8 }
         if x < -0.48 { held |= 4 }
         if y > 0.48 { held |= 2 }
         if y < -0.48 { held |= 1 }
         // Keep the original diagonal zones only for directions still in place.
-        for key in Self.keys.prefix(4) where layout[key] != nil { held &= ~key }
+        for key in Self.keys.prefix(4) where layout[key]?.center != nil || !active.contains(key) { held &= ~key }
         return held
     }
 }
@@ -140,13 +200,13 @@ private final class TouchPlane: UIView {
     private var start: TimeInterval = 0
     private var distance: CGFloat = 0
     private var gesture: UInt32 = 0
-    private var sneaking = false
+    private var latched: UInt32 = 0
     private var timer: DispatchWorkItem?
     private var token = UUID()
 
     private func publish(_ dx: CGFloat = 0, _ dy: CGFloat = 0, tap: Bool = false) {
         let mask = held.values.reduce(UInt32(0), |) | (gesture == 2 ? 32 : 0)
-            | (sneaking && !pad.flying ? 128 : 0)
+            | latched
         update?(mask, dx, dy, tap)
     }
 
@@ -154,11 +214,14 @@ private final class TouchPlane: UIView {
         for touch in touches {
             let key = pad.hit(touch.location(in: self))
             let id = ObjectIdentifier(touch)
-            if key == 128 && !pad.flying {
-                sneaking.toggle()
+            if key != 0 {
+                // Toggle only on touch-down. Sliding or lifting never flips a latch.
+                let toggles = pad.toggleMask
+                latched ^= key & toggles
+                let normal = key & ~toggles
+                if normal != 0 { held[id] = normal }
                 continue
             }
-            if key != 0 { held[id] = key; continue }
             guard camera == nil else { continue }
             camera = id
             origin = touch.location(in: self)
@@ -201,7 +264,7 @@ private final class TouchPlane: UIView {
                 // camera gesture or cancel it because the thumb drifted.
                 if original < 16 {
                     let key = pad.hit(p)
-                    held[id] = key & 15
+                    held[id] = key & 15 & ~pad.toggleMask
                 }
             }
         }
@@ -223,13 +286,14 @@ private final class TouchPlane: UIView {
                 gesture = 0
             }
         }
+        if cancelled { latched = 0 }
         publish(tap: tap)
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches, cancelled: false) }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches, cancelled: true) }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { timer?.cancel(); camera = nil; held.removeAll(); gesture = 0 }
+        if window == nil { timer?.cancel(); camera = nil; held.removeAll(); gesture = 0; latched = 0 }
     }
 }
 
@@ -254,10 +318,13 @@ private struct ControlIcon: View {
     var shortcut: String? = nil
     var selected = false
     var opacity = 0.78
+    var style: Placement?
 
     var body: some View {
         let index = Pad.all.firstIndex(of: key)!
-        let shape = RoundedRectangle(cornerRadius: side * 0.26)
+        let radius: CGFloat = style?.shape == .square ? 0 : (style?.shape == .circle ? 0.5 : 0.26)
+        let shape = RoundedRectangle(cornerRadius: side * radius)
+        let background = (style?.fill ?? .ink).color
         Group {
             if let shortcut {
                 Text(shortcut).font(.system(size: side * 0.34, weight: .bold, design: .rounded))
@@ -266,14 +333,37 @@ private struct ControlIcon: View {
             }
         }
             .frame(width: side, height: side)
-            .background(selected ? Color.ember : Color.ink.opacity(opacity), in: shape)
-            .overlay(shape.stroke(.white.opacity(0.6)))
+            .background(selected ? Color.ember : background.opacity(opacity), in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.65), lineWidth: CGFloat(style?.border ?? 1)))
             .contentShape(Rectangle())
             .accessibilityLabel(shortcut ?? Pad.names[index])
     }
 }
 
+private struct StatsTile: View {
+    let scale: CGFloat
+    var preview = false
+    var selected = false
+
+    var body: some View {
+        Group {
+            if preview {
+                Label("Diagnostics · Drag to move", systemImage: "chart.bar")
+                    .frame(width: 320, height: 68)
+                    .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.ember : Color.white, lineWidth: 2))
+            } else {
+                FrameReadout().frame(width: 320, height: 68)
+            }
+        }
+        .scaleEffect(scale)
+        .frame(width: 320 * scale, height: 68 * scale)
+        .contentShape(Rectangle())
+    }
+}
+
 struct LayoutEditor: View {
+    @AppStorage("frameOverlay") private var showStats = false
     @Environment(\.dismiss) private var dismiss
     @AppStorage("controlLayout") private var saved = Data()
     @AppStorage("buttonScale") private var scale = 1.0
@@ -281,79 +371,187 @@ struct LayoutEditor: View {
     @State private var draft: LayoutMap = [:]
     @State private var selected: UInt32 = 16
     @State private var start: CGPoint?
+    @State private var initialScale: Double?
+
+    @AppStorage("actionButtons") private var savedActions = false
+    @AppStorage("opacity") private var opacity = 0.78
+    @State private var actions = false
+    @State private var flight = false
+    @State private var dockTop = true
+    @State private var showOptions = false
+
+    private func styleValue<T>(_ path: WritableKeyPath<Placement, T?>, fallback: T) -> Binding<T> {
+        Binding(get: { draft[selected]?[keyPath: path] ?? fallback },
+                set: { draft[selected, default: Placement()][keyPath: path] = $0 })
+    }
+
+    private var appearanceOptions: some View {
+        Section("Appearance") {
+            Picker("Shape", selection: styleValue(\.shape, fallback: .rounded)) {
+                ForEach(ButtonShape.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+            }.pickerStyle(.segmented)
+            Picker("Background", selection: styleValue(\.fill, fallback: .ink)) {
+                ForEach(ButtonFill.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+            }
+            LabeledContent("Border", value: "\(Int(draft[selected]?.border ?? 1)) pt")
+            Slider(value: styleValue(\.border, fallback: 1), in: 0...5, step: 1)
+                .accessibilityLabel("Border width")
+        }
+    }
+
+    private var mode: Binding<Bool> {
+        Binding(get: { Pad.toggles(selected, in: draft) },
+                set: { draft[selected, default: Placement()].toggle = $0 })
+    }
 
     private var factor: Binding<Double> {
         Binding(get: { draft[selected]?.scale ?? 1 },
                 set: { draft[selected, default: Placement()].scale = $0 })
     }
 
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Button("Cancel") { dismiss() }
-                Spacer()
-                Button("Reset all") { draft = [:] }
-                Spacer()
-                Button("Save") {
-                    guard let data = try? JSONEncoder().encode(draft) else { return }
-                    saved = data
-                    dismiss()
-                }.bold()
+    private var freeSlot: UInt32? {
+        Pad.slots.first { Pad.binding($0, draft) == "Off" }
+    }
+
+    private func select(_ key: UInt32) {
+        selected = key
+        if key == 4096 { flight = true }
+        if key == 128 { flight = false }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 12) {
+            Button("Cancel") { dismiss() }
+            Spacer()
+            Menu {
+                ForEach(Pad.all.indices, id: \.self) { i in
+                    Button(Pad.names[i]) { select(Pad.all[i]); showOptions = true }
+                }
+            } label: {
+                Label(Pad.names[Pad.all.firstIndex(of: selected)!], systemImage: "chevron.up.chevron.down")
+                    .lineLimit(1).minimumScaleFactor(0.65)
             }
-            Text(Pad.slots.contains(selected) ? "Choose a key below. Off hides this button during play." :
-                 "Drag to move. Select a + to add a hotkey.")
-                .font(.caption).multilineTextAlignment(.center)
-            GeometryReader { proxy in
-                let screen = UIScreen.main.bounds.size
-                let size = CGSize(width: max(screen.width, screen.height), height: min(screen.width, screen.height))
-                let zoom = min(proxy.size.width / size.width, proxy.size.height / size.height)
-                canvas(Pad(size: size, scale: scale, leftHand: mirrored, layout: draft))
+            Button {
+                if let slot = freeSlot { select(slot); showOptions = true }
+            } label: { Image(systemName: "plus.circle") }
+                .disabled(freeSlot == nil).accessibilityLabel("Add hotkey")
+            Button { showOptions = true } label: { Image(systemName: "slider.horizontal.3") }
+                .accessibilityLabel("Edit selected button")
+            Button { dockTop.toggle() } label: { Image(systemName: "arrow.up.arrow.down") }
+                .accessibilityLabel("Move toolbar")
+            Spacer()
+            Button("Save") {
+                guard let data = try? JSONEncoder().encode(draft) else { return }
+                saved = data
+                savedActions = actions
+                dismiss()
+            }.bold()
+        }.font(.subheadline).padding(12).background(.ultraThinMaterial, in: Capsule())
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let screen = UIScreen.main.bounds.size
+            let wide = proxy.size.width > proxy.size.height
+            let size = wide ? proxy.size : CGSize(width: screen.height, height: screen.width)
+            let zoom = min(1, proxy.size.width / size.width, proxy.size.height / size.height)
+            ZStack(alignment: dockTop ? .top : .bottom) {
+                canvas(Pad(size: size, scale: scale, leftHand: mirrored, flying: flight,
+                           buttons: actions, layout: draft))
                     .frame(width: size.width, height: size.height)
                     .scaleEffect(zoom)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-            }
-            HStack {
-                Picker("Control", selection: $selected) {
-                    ForEach(Pad.all.indices, id: \.self) { i in
-                        Text(Pad.names[i]).tag(Pad.all[i])
-                    }
-                }.pickerStyle(.menu)
-                Spacer()
-                if Pad.slots.contains(selected) {
-                    Picker("Key", selection: Binding(
-                        get: { Pad.binding(selected, draft) },
-                        set: { draft[selected, default: Placement()].shortcut = $0 }
-                    )) {
-                        ForEach(Pad.choices, id: \.self) { key in
-                            Text(key).tag(key)
-                                .disabled(key != "Off" && Pad.slots.contains {
-                                    $0 != selected && Pad.binding($0, draft) == key
-                                })
-                        }
-                    }.pickerStyle(.menu)
-                }
-                Button("Reset button") {
-                    let binding = draft[selected]?.shortcut
-                    draft[selected] = binding.map { Placement(shortcut: $0) }
-                }
-            }
-            HStack {
-                Slider(value: factor, in: 0.6...2, step: 0.05).accessibilityLabel("Button size")
-                Text("\(Int((factor.wrappedValue * 100).rounded()))%").monospacedDigit()
+                toolbar.frame(maxWidth: 580).padding(4)
             }
         }
-        .padding(.horizontal).padding(.vertical, 6)
         .foregroundStyle(.white).tint(Color.ember)
         .background(Color.ink.ignoresSafeArea())
         .statusBarHidden()
-        .onAppear { draft = placements(saved) }
+        .onAppear { draft = placements(saved); actions = savedActions }
+        .sheet(isPresented: $showOptions) { options }
+    }
+
+    private var options: some View {
+        NavigationStack {
+            Form {
+                if selected == Pad.stats {
+                    Section("Diagnostics") {
+                        Text("Drag to move or pinch to resize. Enable gameplay diagnostics in Performance.")
+                        Slider(value: factor, in: 0.5...2, step: 0.05).accessibilityLabel("Panel size")
+                        Button("Restore automatic placement") { draft[Pad.stats] = nil }
+                    }
+                } else {
+                    Section {
+                        if Pad.slots.contains(selected) {
+                            Picker("Key", selection: Binding(
+                                get: { Pad.binding(selected, draft) },
+                                set: { draft[selected, default: Placement()].shortcut = $0 }
+                            )) {
+                                ForEach(Pad.choices, id: \.self) { key in
+                                    Text(key).tag(key).disabled(key != "Off" && Pad.slots.contains {
+                                        $0 != selected && Pad.binding($0, draft) == key
+                                    })
+                                }
+                            }.pickerStyle(.menu)
+                        }
+                        if !Pad.utilities.contains(selected) {
+                            Picker("Behavior", selection: mode) {
+                                Text("Normal").tag(false)
+                                Text("Toggle").tag(true)
+                            }.pickerStyle(.segmented)
+                            Text(mode.wrappedValue ? "Tap to hold. Tap again to release." : "Hold to press. Lift to release.")
+                                .font(.caption)
+                        }
+                        if !Pad.slots.contains(selected) {
+                            Toggle("Show button", isOn: Binding(
+                                get: { draft[selected]?.hidden != true },
+                                set: { draft[selected, default: Placement()].hidden = !$0 }))
+                        }
+                        LabeledContent("Size", value: factor.wrappedValue.formatted(.percent))
+                        Slider(value: factor, in: 0.35...3, step: 0.05).accessibilityLabel("Size")
+                        LabeledContent("Opacity", value: (draft[selected]?.opacity ?? opacity).formatted(.percent))
+                        Slider(value: Binding(get: { draft[selected]?.opacity ?? opacity },
+                                              set: { draft[selected, default: Placement()].opacity = $0 }),
+                               in: 0.1...1, step: 0.05).accessibilityLabel("Opacity")
+                        Button("Reset button") { draft[selected] = nil }
+                    }
+                    appearanceOptions
+                }
+                Section("Layout") {
+                    Toggle("Attack and Use buttons", isOn: $actions)
+                    Toggle("Preview flying", isOn: $flight)
+                    Button("Reset all", role: .destructive) { draft = [:]; selected = 16 }
+                }
+            }
+            .navigationTitle(Pad.names[Pad.all.firstIndex(of: selected)!])
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { showOptions = false } }
+        }.presentationDetents([.medium, .large])
     }
 
     private func move(_ key: UInt32, to point: CGPoint, in pad: Pad) {
+        if key == Pad.stats && draft[key] == nil {
+            draft[key] = Placement(scale: Double(pad.statsScale))
+        }
         let x = point.x / pad.size.width
         let y = point.y / pad.size.height
         draft[key, default: Placement()].center = CGPoint(
             x: min(1, max(0, mirrored ? 1 - x : x)), y: min(1, max(0, y)))
+    }
+
+    private func editorKeys(_ pad: Pad) -> [UInt32] {
+        let utilities = Pad.utilities.filter { draft[$0]?.hidden != true }
+        let stats = showStats || selected == Pad.stats ? [Pad.stats] : []
+        return stats + pad.active + utilities
+    }
+
+    @ViewBuilder private func editorItem(_ key: UInt32, pad: Pad) -> some View {
+        if key == Pad.stats {
+            StatsTile(scale: pad.statsScale, preview: true, selected: selected == key)
+        } else {
+            ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key),
+                        selected: selected == key, opacity: draft[key]?.opacity ?? opacity, style: draft[key])
+        }
     }
 
     private func canvas(_ pad: Pad) -> some View {
@@ -363,9 +561,10 @@ struct LayoutEditor: View {
                     move(selected, to: point, in: pad)
                 }
             Image(systemName: "plus").allowsHitTesting(false)
-            ForEach(Pad.all, id: \.self) { key in
-                ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key), selected: selected == key)
-                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("pad"))
+            ForEach(editorKeys(pad), id: \.self) { key in
+                editorItem(key, pad: pad)
+                    .onTapGesture { select(key); showOptions = true }
+                    .simultaneousGesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("pad"))
                         .onChanged { drag in
                             selected = key
                             let origin = start ?? pad.position(key)
@@ -380,10 +579,19 @@ struct LayoutEditor: View {
                     .zIndex(selected == key ? 1 : 0)
             }
         }.coordinateSpace(name: "pad")
+            .simultaneousGesture(MagnifyGesture()
+                .onChanged { value in
+                    let baseline = initialScale ?? factor.wrappedValue
+                    initialScale = baseline
+                    let scaled = baseline * Double(value.magnification)
+                    factor.wrappedValue = selected == Pad.stats ? min(2, max(0.5, scaled)) : min(3, max(0.35, scaled))
+                }
+                .onEnded { _ in initialScale = nil })
     }
 }
 
 struct Practice: View {
+    @AppStorage("frameOverlay") private var showStats = false
     @AppStorage("controlLayout") private var saved = Data()
     @State private var layout: LayoutMap = [:]
     @State private var editing = false
@@ -414,9 +622,13 @@ struct Practice: View {
             GeometryReader { proxy in
                 let pad = Pad(size: proxy.size, scale: scale, leftHand: mirrored, flying: flying,
                               buttons: actionButtons, layout: layout)
+                if live && showStats {
+                    StatsTile(scale: pad.statsScale)
+                        .position(pad.position(Pad.stats)).allowsHitTesting(false)
+                }
                 ForEach(pad.active, id: \.self) { key in
                     ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key),
-                                selected: held & (key == 4096 ? 128 : key) != 0, opacity: opacity)
+                                selected: held & (key == 4096 ? 128 : key) != 0, opacity: layout[key]?.opacity ?? opacity, style: layout[key])
                         .position(pad.position(key)).allowsHitTesting(false)
                 }
                 MultiTouch(pad: pad) { mask, dx, dy, tap in
@@ -439,7 +651,7 @@ struct Practice: View {
                     else { result = "Released" }
                 }.id(gestureID).frame(width: proxy.size.width, height: proxy.size.height)
                 if live {
-                    ForEach(Pad.utilities, id: \.self) { key in
+                    ForEach(Pad.utilities.filter { layout[$0]?.hidden != true }, id: \.self) { key in
                         Button {
                             switch key {
                             case 8192: rc_client_input(4, 0, 0, 1)
@@ -447,7 +659,7 @@ struct Practice: View {
                             default: rc_client_input(2, key, 0, 0)
                             }
                         } label: {
-                            ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key), opacity: opacity)
+                            ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key), opacity: layout[key]?.opacity ?? opacity, style: layout[key])
                         }.position(pad.position(key))
                     }
                 }
@@ -475,8 +687,11 @@ struct Practice: View {
         }.buttonStyle(.plain).foregroundStyle(.white).statusBarHidden()
             .fullScreenCover(isPresented: $editing) { LayoutEditor() }
             .onChange(of: saved, initial: true) { _, data in
+                held = 0
+                gestureID = UUID()
                 layout = placements(data)
                 guard live else { return }
+                rc_client_input(3, 0, 0, 0)
                 for (index, slot) in Pad.slots.enumerated() {
                     let key = Pad.binding(slot, layout)
                     let code = key.count == 1 ? Int(key.utf8.first ?? 0) : (Int(key.dropFirst()) ?? 0)
@@ -500,9 +715,13 @@ struct Practice: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
                 held = 0
                 gestureID = UUID()
+                if live { rc_client_input(3, 0, 0, 0) }
             }
             .onChange(of: phase) { _, value in
-                if value != .active { held = 0; gestureID = UUID(); result = "Released" }
+                if value != .active {
+                    held = 0; gestureID = UUID(); result = "Released"
+                    if live { rc_client_input(3, 0, 0, 0) }
+                }
             }
     }
 }

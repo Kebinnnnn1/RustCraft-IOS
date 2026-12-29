@@ -319,7 +319,6 @@ private final class ClientOverlay: ObservableObject {
 }
 
 private struct ClientRoot: View {
-    @AppStorage("frameOverlay") private var showStats = false
     @AppStorage("adaptiveThermal") private var adaptive = false
     @State private var heat = ProcessInfo.processInfo.thermalState
 
@@ -343,9 +342,6 @@ private struct ClientRoot: View {
                 Color.clear.allowsHitTesting(false)
             } else if client.playing {
                 Practice(live: true, flying: client.flying)
-                    .overlay(alignment: .topLeading) {
-                        if showStats { FrameReadout().padding(6) }
-                    }
             } else {
                 HorizonMenu {
                     rc_client_input(3, 0, 0, 0)
