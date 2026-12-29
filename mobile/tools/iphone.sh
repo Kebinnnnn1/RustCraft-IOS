@@ -18,6 +18,9 @@ case "${1:-}" in
     app="$work/Payload/RustCraft.app"
     ditto "$work/products/RustCraft.app" "$app"
     test -x "$app/RustCraft"
+    wasm=mobile/target/aarch64-apple-ios/debug/horizon-wasm-std.wasm
+    test -s "$wasm"
+    cp "$wasm" "$app/horizon-wasm-std.wasm"
     test ! -e "$app/embedded.mobileprovision"
     test ! -e "$app/_CodeSignature"
     archs="$(xcrun lipo -archs "$app/RustCraft")"
@@ -33,16 +36,18 @@ case "${1:-}" in
       exit 1
     fi
     # Verify the actual LC_MAIN reservation after linking and signature removal.
-    # The default 1 MiB stack overflowed in loading_screen::App::about_to_wait.
+    # Horizon requires 128 MiB for guests and 8 MiB for host frames.
+    # Reserve another 8 MiB for UIKit and frames above the first guest call.
     stack_bytes="$(xcrun otool -l "$app/RustCraft" | awk '$1 == "stacksize" {print $2}')"
-    if [[ -z "$stack_bytes" ]] || (( stack_bytes < 8388608 )); then
-      echo "Expected at least 8 MiB of main stack, got ${stack_bytes:-no LC_MAIN stack size}" >&2
+    if [[ -z "$stack_bytes" ]] || (( stack_bytes < 150994944 )); then
+      echo "Expected at least 144 MiB of main stack, got ${stack_bytes:-no LC_MAIN stack size}" >&2
       exit 1
     fi
     ipa="$PWD/RustCraft-26.4-unsigned.ipa"
     (cd "$work" && /usr/bin/zip -qry unsigned.ipa Payload)
     cp "$work/unsigned.ipa" "$ipa"
     unzip -tq "$ipa"
+    unzip -p "$ipa" Payload/RustCraft.app/horizon-wasm-std.wasm | cmp - "$wasm"
     shasum -a 256 "$ipa"
     ;;
   *) echo "Expected check or package" >&2; exit 2 ;;

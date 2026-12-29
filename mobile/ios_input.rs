@@ -28,6 +28,7 @@ struct State {
     requested: bool,
     running: bool,
     first_frame: bool,
+    drained_on_redraw: bool,
     launcher: bool,
     orientation: Option<bool>,
     queue: Vec<Event>,
@@ -117,6 +118,16 @@ pub(crate) fn update_orientation(window: &winit::window::Window) {
     if let Some(show) = STATE.with_borrow(|s| s.callback) {
         show(std::ptr::null_mut(), if landscape { 6 } else { 7 });
     }
+}
+
+pub(crate) fn mark_redraw_input() {
+    STATE.with_borrow_mut(|s| s.drained_on_redraw = true);
+}
+
+// idle() can synthesize a frame without calling ApplicationHandler::window_event.
+// Service those turns too, but never advance camera smoothing twice per turn.
+pub(crate) fn needs_idle_input() -> bool {
+    STATE.with_borrow_mut(|s| !std::mem::take(&mut s.drained_on_redraw))
 }
 
 pub(crate) fn running() -> bool {
@@ -289,6 +300,15 @@ mod tests {
         drain(std::ptr::dangling_mut::<u8>().cast(), false);
         assert_eq!(CALLS.load(Ordering::Relaxed), 3);
         STATE.with_borrow_mut(|s| *s = State::default());
+    }
+
+    #[test]
+    fn input_follows_native_and_synthetic_redraws() {
+        assert!(needs_idle_input());
+        mark_redraw_input();
+        assert!(!needs_idle_input());
+        assert!(needs_idle_input());
+        assert!(needs_idle_input());
     }
 
     #[test]

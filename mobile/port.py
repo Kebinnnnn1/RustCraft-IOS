@@ -150,6 +150,16 @@ def main():
         output.mkdir(parents=True, exist_ok=True)
         if lib.resolve() != (output / lib.name).resolve():
             shutil.copy2(lib, output)
+        if args.with_client:
+            # The loader looks beside the executable for the matching shared
+            # Wasm member. Generate it from this exact engine checkout.
+            wasm = output / "horizon-wasm-std.wasm"
+            subprocess.run(["cargo", "run", *flags, "-p", "cargo-horizon-mod",
+                            "--", "wasm-std", str(wasm.resolve())],
+                           cwd=SOURCE, env=env, check=True)
+            with wasm.open("rb") as member:
+                if member.read(8) != b"\x00asm\x01\x00\x00\x00":
+                    raise ValueError("Invalid Horizon Wasm standard library")
         print("Launcher and client:" if args.with_client else "Launcher bridge only:", output / lib.name)
 
 

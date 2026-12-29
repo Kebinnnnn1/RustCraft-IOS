@@ -45,7 +45,9 @@ jobs:
         id: device
         uses: actions/cache/restore@v4
         with:
-          path: mobile/target/aarch64-apple-ios/debug/librustcraft_ios.a
+          path: |
+            mobile/target/aarch64-apple-ios/debug/librustcraft_ios.a
+            mobile/target/aarch64-apple-ios/debug/horizon-wasm-std.wasm
           key: ios17-device-1.100.1-opt2-${{ runner.arch }}-${{ hashFiles('mobile/*.rs', 'mobile/src/**', 'mobile/engine.Cargo.toml', 'mobile/ios-engine.patch', 'mobile/port.py', 'engine/research-lock.json', '.github/workflows/iphone.yml') }}
       - name: Compile pinned Horizon with Metal and Swift bridge
         if: steps.device.outputs.cache-hit != 'true'
@@ -54,7 +56,9 @@ jobs:
         if: steps.device.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: mobile/target/aarch64-apple-ios/debug/librustcraft_ios.a
+          path: |
+            mobile/target/aarch64-apple-ios/debug/librustcraft_ios.a
+            mobile/target/aarch64-apple-ios/debug/horizon-wasm-std.wasm
           key: ${{ steps.device.outputs.cache-primary-key }}
       - name: Link and package unsigned device app
         run: bash mobile/tools/iphone.sh package

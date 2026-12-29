@@ -886,7 +886,7 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -660,6 +850,23 @@
+@@ -660,6 +850,24 @@
          self.previous = Instant::now();
      }
      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -894,6 +894,7 @@
 +        // touch motion before the frame that consumes it, once per redraw.
 +        #[cfg(target_os = "ios")]
 +        if matches!(&event, WindowEvent::RedrawRequested) && !crate::ios_input::launcher_visible() {
++            crate::ios_input::mark_redraw_input();
 +            self.ios_events(event_loop);
 +        }
 +        // UIKit sends Return as text. Keep logical focus so sync_ime doesn't
@@ -910,7 +911,7 @@
          let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
              && !self.scripted_run()
              && !self.unclaimed_window
-@@ -682,7 +883,7 @@
+@@ -682,7 +884,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -919,7 +920,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +891,7 @@
+@@ -690,7 +892,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -928,14 +929,14 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +953,25 @@
+@@ -752,6 +954,25 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
 +        #[cfg(target_os = "ios")]
 +        {
-+            // A hidden title has no redraws to service orientation requests.
-+            if crate::ios_input::launcher_visible() {
++            // Handle synthetic world frames and the hidden launcher.
++            if crate::ios_input::needs_idle_input() {
 +                self.ios_events(event_loop);
 +            }
 +            if let Some(idle) = crate::ios_input::output_transition() {
@@ -2395,3 +2396,29 @@
              Action::Quit => event_loop.exit(),
              Action::Options => self.open_menu_options(Page::Main),
              Action::Accessibility => self.open_menu_options(Page::Accessibility),
+--- a/crates/horizon-mod-wasm/src/runtime.rs
++++ b/crates/horizon-mod-wasm/src/runtime.rs
+@@ -180,6 +180,10 @@
+ pub(crate) fn engine_config() -> wasmtime::Config {
+     let mut config = wasmtime::Config::new();
+     without_threads(&mut config);
++    // iOS cannot execute JIT-generated native code. Compile the same validated
++    // modules to Wasmtime's interpreted 64-bit Pulley bytecode instead.
++    #[cfg(target_os = "ios")]
++    config.target("pulley64").expect("Wasmtime Pulley support");
+     config.epoch_interruption(ENGINE_CONFIG.1);
+     config.max_wasm_stack(horizon_guest_stack::GUEST_STACK_BYTES);
+     // Wasmtime validates this bound even for synchronous engines. No async
+--- a/crates/horizon-mod-wasm/src/module_cache.rs
++++ b/crates/horizon-mod-wasm/src/module_cache.rs
+@@ -167,7 +167,9 @@
+         bytes: &[u8],
+     ) -> wasmtime::Result<(Module, Source)> {
+         #[cfg(unix)]
+-        let child = if cfg!(test) {
++        // iOS cannot spawn the desktop compiler helper. Use the existing
++        // in-process path on cache misses, as on non-Unix hosts.
++        let child = if cfg!(any(test, target_os = "ios")) {
+             None
+         } else {
+             Some((
