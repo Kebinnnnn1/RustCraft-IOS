@@ -9,6 +9,7 @@ pub enum Event {
     Buttons(u32, u32),
     Look(f64, f64),
     Use,
+    Keyboard(bool),
     Wheel(i8),
     Pointer(f64, f64, bool),
     Reset(u32),
@@ -160,6 +161,7 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
                     s.queue.push(Event::Use);
                 }
             }
+            (7, Some(false)) => s.queue.push(Event::Keyboard(mask != 0)),
             (1, Some(false)) => s.queue.push(Event::Pointer(
                 x.clamp(0.0, 1.0),
                 y.clamp(0.0, 1.0),
@@ -604,4 +606,16 @@ fn cpu_load_tracks_the_thermal_frame_interval() {
     thermal(0);
     for _ in 0..60 { observe_load(19., 60); }
     assert!(LOAD.with_borrow(|load| load.busy));
+}
+
+#[test]
+fn keyboard_requests_are_menu_only() {
+    let v = std::ptr::null_mut();
+    drain(v, false);
+    submit(7, 0, 0., 0.);
+    submit(7, 1, 0., 0.);
+    assert_eq!(drain(v, false), [Event::Keyboard(false), Event::Keyboard(true)]);
+    drain(v, true);
+    submit(7, 1, 0., 0.);
+    assert!(drain(v, true).is_empty());
 }

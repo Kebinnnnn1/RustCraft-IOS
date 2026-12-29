@@ -74,3 +74,18 @@ Overlapping buttons can cover one another, so use the picker to separate them.
 
 In Add server and Player profile, tap Done above the keyboard or drag the form
 to dismiss the keyboard without saving or losing the draft.
+
+### Horizon mods and the in-game keyboard
+
+In **Library → Import**, select a Horizon mod file (.hmod or ZIP with
+`horizon-mod.toml` at its root) or choose the folder containing that manifest.
+Only install trusted mods. Horizon validates the staged package before the
+launcher installs it in `horizon-mods` and enables its ID in `horizon-mods.txt`.
+Close RustCraft from the app switcher and reopen it after installing or removing
+a mod. Horizon reads the list at startup. Remove the old copy before installing
+another version with the same ID. Native packages require a custom build.
+Java JARs, Bedrock add-ons and modpack ZIPs need a compatible Horizon port.
+Passing package validation does not guarantee runtime or dependency compatibility.
+
+In the in-game server form, press Return to lower the software keyboard.
+The keyboard icon next to Home hides or reopens it while a field has focus.

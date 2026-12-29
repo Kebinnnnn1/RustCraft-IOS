@@ -3,12 +3,13 @@ import UniformTypeIdentifiers
 import ImageIO
 
 enum ContentKind: String, Codable, CaseIterable {
-    case world = "World", pack = "Resource pack", skin = "Skin"
+    case world = "World", pack = "Resource pack", skin = "Skin", mod = "Horizon mod"
     var symbol: String {
         switch self {
         case .world: return "mountain.2.fill"
         case .pack: return "shippingbox.fill"
         case .skin: return "person.fill"
+        case .mod: return "puzzlepiece.extension.fill"
         }
     }
 }
@@ -20,7 +21,10 @@ struct LocalItem: Identifiable, Codable {
     let bytes: Int64
     let chunks: Int
     let date: Date
-    var folder: URL { Disk.root.appendingPathComponent(id.uuidString, isDirectory: true) }
+    var folder: URL {
+        if kind == .mod { return Disk.mods.appendingPathComponent(name + ".hmod") }
+        return Disk.root.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
     var file: URL { folder.appendingPathComponent(kind == .skin ? "skin.png" : "content") }
     var subtitle: String {
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
@@ -134,10 +138,26 @@ enum Disk {
         try fm.moveItem(at: staging, to: destination)
     }
 
+    static let mods = root.appendingPathComponent("horizon-mods", isDirectory: true)
+
+    // Preserve key bindings, memory caps and the user's other mod choices.
+    static func selectMod(_ id: String, enabled: Bool) throws {
+        let file = root.appendingPathComponent("horizon-mods.txt")
+        let text = FileManager.default.fileExists(atPath: file.path)
+            ? try String(contentsOf: file, encoding: .utf8) : ""
+        var lines = text.components(separatedBy: "\n").filter {
+            $0.components(separatedBy: ":").first?.trimmingCharacters(in: .whitespaces) != "mod." + id
+        }
+        if lines.last == "" { lines.removeLast() }
+        if enabled { lines.append("mod." + id + ":true") }
+        try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+    }
+
     static func read() throws -> [LocalItem] {
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        try fm.createDirectory(at: mods, withIntermediateDirectories: true)
+        var items = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
             .compactMap { url -> LocalItem? in
                 guard UUID(uuidString: url.lastPathComponent) != nil else { return nil }
                 let metadata = url.appendingPathComponent("item.json")
@@ -145,7 +165,14 @@ enum Disk {
                       let item = try? JSONDecoder().decode(LocalItem.self, from: data),
                       url.lastPathComponent == item.id.uuidString else { return nil }
                 return item
-            }.sorted { $0.date > $1.date }
+            }
+        for url in try fm.contentsOfDirectory(at: mods, includingPropertiesForKeys: nil)
+            where url.pathExtension == "hmod" {
+            let info = try url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
+            items.append(LocalItem(id: UUID(), kind: .mod, name: url.deletingPathExtension().lastPathComponent,
+                                   bytes: Int64(info.fileSize ?? 0), chunks: 0, date: info.creationDate ?? .distantPast))
+        }
+        return items.sorted { $0.date > $1.date }
     }
 
     static func add(_ url: URL, kind: ContentKind) throws -> LocalItem {
@@ -192,6 +219,29 @@ enum Disk {
                     chunks += Int(count)
                 }
             } else { throw ImportFailure("This file type cannot be imported.") }
+        }
+        if kind == .mod {
+            let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
+            guard info.isDirectory == true || (info.isRegularFile == true &&
+                  ["hmod", "zip"].contains(source.pathExtension.lowercased())) else {
+                throw ImportFailure("Choose a Horizon .hmod, ZIP or mod folder. Java .jar mods need a Horizon port.")
+            }
+            try transfer(source, destination, depth: 0)
+            var output = [CChar](repeating: 0, count: 1024)
+            let valid = rc_mod_id(destination.path, &output, 1024)
+            let modID = String(cString: output)
+            guard valid else { throw ImportFailure("Invalid Horizon mod. " + modID) }
+            guard !modID.isEmpty, !modID.contains("/"), !modID.contains(":"),
+                  !modID.contains(where: { $0.isNewline }) else { throw ImportFailure("Invalid mod ID.") }
+            let item = LocalItem(id: id, kind: kind, name: modID, bytes: size, chunks: 0, date: Date())
+            try fm.createDirectory(at: mods, withIntermediateDirectories: true)
+            guard !fm.fileExists(atPath: item.folder.path) else {
+                throw ImportFailure("\(modID) is installed. Remove it before importing a replacement.")
+            }
+            try fm.moveItem(at: destination, to: item.folder)
+            do { try selectMod(modID, enabled: true) }
+            catch { try? fm.removeItem(at: item.folder); throw error }
+            return item
         }
         if kind == .skin {
             let attributes = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
@@ -254,12 +304,15 @@ final class LibraryStore: ObservableObject {
         do {
             let item = try await Task.detached(priority: .userInitiated) { try Disk.add(url, kind: kind) }.value
             items.insert(item, at: 0)
+            if kind == .mod { problem = "Installed \(item.name). Close RustCraft and reopen it to load the mod." }
             if kind == .skin { selectedSkin = item.id.uuidString }
         } catch { problem = error.localizedDescription }
     }
     func remove(_ item: LocalItem) {
         do {
+            if item.kind == .mod { try Disk.selectMod(item.name, enabled: false) }
             try FileManager.default.removeItem(at: item.folder)
+            if item.kind == .mod { problem = "Reopen RustCraft to finish unloading the mod." }
             items.removeAll { $0.id == item.id }
             if selectedSkin == item.id.uuidString { selectedSkin = "" }
         } catch { problem = error.localizedDescription }
@@ -310,19 +363,30 @@ struct FilesPage: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var kind: ContentKind = .world
     @State private var picking = false
+    @State private var modFolder = false
     @State private var removing: LocalItem?
     private var entries: [LocalItem] { store.items.filter { ($0.kind == .world) == worlds } }
-    private func pick(_ type: ContentKind) { kind = type; picking = true }
+    private func pick(_ type: ContentKind, folder: Bool = false) {
+        kind = type
+        modFolder = folder
+        picking = true
+    }
+    private var allowedTypes: [UTType] {
+        if kind == .mod && !modFolder { return [.data] }
+        return kind == .skin ? [.png] : [.folder]
+    }
 
     var body: some View {
-        FileList(title: worlds ? "Local worlds" : "Skins & resource packs", empty: entries.isEmpty,
-                 message: worlds ? "Import a copy of a PC world folder containing level.dat. The region inspector counts stored chunks without changing the original." : "Import a PNG skin or a resource pack folder containing pack.mcmeta.",
+        FileList(title: worlds ? "Local worlds" : "Mods, skins & packs", empty: entries.isEmpty,
+                 message: worlds ? "Import a copy of a PC world folder containing level.dat. The region inspector counts stored chunks without changing the original." : "Import a Horizon mod (.hmod or ZIP with horizon-mod.toml at the root), a PNG skin or a resource pack folder.",
                  icon: worlds ? "mountain.2" : "shippingbox") {
             if store.busy { ProgressView() }
             else if worlds {
                 Button { pick(.world) } label: { Label("Import world", systemImage: "folder.badge.plus") }.frame(minHeight: 44)
             } else {
                 Menu {
+                    Button("Horizon mod (.hmod or ZIP)") { pick(.mod) }
+                    Button("Horizon mod folder") { pick(.mod, folder: true) }
                     Button("PNG skin") { pick(.skin) }
                     Button("Resource pack folder") { pick(.pack) }
                 } label: { Label("Import", systemImage: "plus").frame(minHeight: 44) }
@@ -352,7 +416,7 @@ struct FilesPage: View {
                     .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
             }
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [kind == .skin ? .png : .folder]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: allowedTypes) { result in
             switch result {
             case .success(let url):
                 let selected = kind

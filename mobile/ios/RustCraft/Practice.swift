@@ -451,6 +451,7 @@ struct Practice: View {
 }
 
 struct HorizonMenu: View {
+    @State private var keyboardVisible = false
     let launcher: () -> Void
     var body: some View {
         ZStack(alignment: .top) {
@@ -471,11 +472,24 @@ struct HorizonMenu: View {
                 Button { rc_client_input(2, 512, 0, 0) } label: {
                     Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
                 }.accessibilityLabel("Back")
+                Button {
+                    rc_client_input(7, keyboardVisible ? 0 : 1, 0, 0)
+                } label: {
+                    Image(systemName: keyboardVisible ? "keyboard.chevron.compact.down" : "keyboard")
+                        .frame(width: 44, height: 44)
+                }.accessibilityLabel(keyboardVisible ? "Hide keyboard" : "Show keyboard")
                 Button(action: launcher) {
                     Image(systemName: "house.fill").frame(width: 44, height: 44)
                 }.accessibilityLabel("Launcher")
             }.foregroundStyle(.white).glass(14).padding(8)
         }.statusBarHidden()
+            .ignoresSafeArea(.keyboard)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                keyboardVisible = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardVisible = false
+            }
     }
     private func send(_ point: CGPoint, _ size: CGSize, _ down: UInt32) {
         guard size.width > 0, size.height > 0 else { return }

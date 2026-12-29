@@ -201,6 +201,18 @@ pub extern "C" fn rc_packet_size(first: u8, second: u8, third: u8, available: u8
 mod tests {
     use super::*;
     #[test]
+    fn read_horizon_mod_id() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../horizon-mod-package/tests/index/coords_hud-0.1.0.hmod");
+        let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let mut out = [0; 64];
+        assert!(unsafe { rc_mod_id(path.as_ptr(), out.as_mut_ptr(), 64) });
+        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()) }.to_bytes(), b"coords_hud");
+        assert!(!unsafe { rc_mod_id(path.as_ptr(), out.as_mut_ptr(), 4) });
+        assert_eq!(out[3], 0);
+    }
+
+    #[test]
     fn import_fixture() {
         let Some(dir) = std::env::var_os("RC_ZIP_TEST_DIR") else {
             return;
@@ -269,4 +281,31 @@ pub extern "C" fn rc_device_memory(mib: u32) {
     #[cfg(all(feature = "client", target_os = "ios"))]
     horizon_game::ios_input::device_memory(mib);
     let _ = mib;
+}
+
+/// # Safety
+/// path is a NUL-terminated local staging path, output holds capacity writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn rc_mod_id(path: *const c_char, output: *mut c_char, capacity: u32) -> bool {
+    if path.is_null() || output.is_null() || capacity == 0 {
+        return false;
+    }
+    let result = unsafe { CStr::from_ptr(path) }.to_str()
+        .map_err(|_| "Invalid file path.".to_owned())
+        .and_then(|path| horizon_mod_package::Package::read(Path::new(path)))
+        .and_then(|package| {
+            if package.is_native() {
+                Err("Native mods must be compiled into the game and cannot be imported on iOS.".to_owned())
+            } else {
+                Ok(package.manifest.id)
+            }
+        });
+    let valid = result.is_ok();
+    let message = result.unwrap_or_else(|reason| reason);
+    let n = message.len().min(capacity as usize - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(message.as_ptr(), output.cast::<u8>(), n);
+        *output.add(n) = 0;
+    }
+    valid && n == message.len()
 }

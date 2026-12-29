@@ -1,6 +1,6 @@
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -6099,6 +6099,17 @@
+@@ -6099,6 +6099,18 @@
  ]
  
  [[package]]
@@ -9,6 +9,7 @@
 +dependencies = [
 + "horizon-core",
 + "horizon-game",
++ "horizon-mod-package",
 + "horizon-protocol",
 + "horizon-world",
 + "zip",
@@ -636,7 +637,7 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -598,5 +598,172 @@
+@@ -598,5 +598,177 @@
 
 +#[cfg(target_os = "ios")]
 +impl Game<'_> {
@@ -725,6 +726,11 @@
 +                        phase: winit::event::TouchPhase::Moved,
 +                    },
 +                ),
++                Event::Keyboard(show) => {
++                    if self.ime_allowed && let Some(window) = self.window.as_ref() {
++                        window.set_ime_allowed(show);
++                    }
++                }
 +                Event::Pointer(x, y, down) => {
 +                    self.window_event(
 +                        event_loop,
@@ -843,6 +849,22 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
+@@ -663,4 +840,15 @@
+     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
++        // UIKit sends Return as text. Keep logical focus so sync_ime doesn't
++        // immediately reopen the keyboard or discard the edited server.
++        #[cfg(target_os = "ios")]
++        if self.ime_allowed
++            && let WindowEvent::KeyboardInput { event: key, .. } = &event
++            && matches!(key.text.as_deref(), Some("\n" | "\r" | "\r\n"))
++            && let Some(window) = self.window.as_ref()
++        {
++            window.set_ime_allowed(false);
++            return;
++        }
+         let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
+             && !self.scripted_run()
+             && !self.unclaimed_window
 @@ -682,7 +853,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
