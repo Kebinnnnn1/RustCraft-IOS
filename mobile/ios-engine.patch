@@ -636,7 +636,7 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -598,5 +598,171 @@
+@@ -598,5 +598,172 @@
 
 +#[cfg(target_os = "ios")]
 +impl Game<'_> {
@@ -802,6 +802,7 @@
  impl ApplicationHandler for Game<'_> {
 +    #[cfg(target_os = "ios")]
 +    fn memory_warning(&mut self, _: &ActiveEventLoop) {
++        crate::ios_input::memory_warning();
 +        if let Some(r) = self.renderer.as_mut() { r.discard_idle_uploads(); }
 +    }
 +
@@ -1526,14 +1527,14 @@
      }
      // Dynamic Resolution: gentle while a shader pack runs (its history starts over at each
      // change), quick for Horizon's own renderer.
-+    // Without GPU timestamps a CPU stall looks like a GPU overload.
-+    #[cfg(target_os = "ios")]
-+    if gpu_ms.is_none() && cpu_ms >= 1000.0 / g.target_fps.max(1) as f32 {
-+        return;
-+    }
 +    let target = g.target_fps;
 +    #[cfg(target_os = "ios")]
 +    let target = crate::ios_input::frame_limit(target as i32) as u32;
++    // Without GPU timestamps a CPU stall looks like a GPU overload.
++    #[cfg(target_os = "ios")]
++    if gpu_ms.is_none() && cpu_ms >= 1000.0 / target.max(1) as f32 {
++        return;
++    }
      if g.dynamic_resolution {
          let pace = if r.shader_pack_kind().is_some() {
              Pace::Gentle

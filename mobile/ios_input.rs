@@ -427,12 +427,14 @@ fn disabled_profile_cancels_queued_settings() {
 struct Load {
     cpu_ms: f32,
     busy: bool,
+    recovery_frames: u16,
 }
 
 impl Load {
     fn observe(&mut self, cpu: f32, fps: u32) {
         if !cpu.is_finite() || cpu < 0. { return; }
-        let slot = 1000. / fps.clamp(30, 120) as f32;
+        self.recovery_frames = self.recovery_frames.saturating_sub(1);
+        let slot = 1000. / frame_limit(fps.clamp(30, 120) as i32) as f32;
         self.cpu_ms += (cpu.min(slot * 2.) - self.cpu_ms) / 12.;
         if self.cpu_ms > slot * 0.85 { self.busy = true; }
         if self.cpu_ms < slot * 0.65 { self.busy = false; }
@@ -447,6 +449,12 @@ pub(crate) fn observe_load(cpu: f32, fps: u32) {
     LOAD.with_borrow_mut(|load| load.observe(cpu, fps));
 }
 
+// Recover over presented gameplay frames so a trip to the background
+// cannot consume the cooldown before chunk streaming resumes.
+pub(crate) fn memory_warning() {
+    LOAD.with_borrow_mut(|load| load.recovery_frames = 300);
+}
+
 // Maximum outstanding sections and time for automatic uploads. The engine
 // always allows the nearest section through, even above the time budget.
 pub(crate) fn streaming_budget() -> (usize, u64) {
@@ -457,7 +465,13 @@ pub(crate) fn streaming_budget() -> (usize, u64) {
         1 => (48, 1500),
         _ => (64, 2000),
     };
-    (sections.min(SECTION_LIMIT.get()), micros)
+    let recovery = LOAD.with_borrow(|load| load.recovery_frames);
+    let (cap, time) = match recovery {
+        181.. => (12, 500),
+        1..=180 => (24, 850),
+        0 => (64, 2000),
+    };
+    (sections.min(SECTION_LIMIT.get()).min(cap), micros.min(time))
 }
 
 #[test]
@@ -567,4 +581,27 @@ fn leaving_game_releases_both_action_buttons_and_sneak() {
     assert_eq!(drain(v, false), [Event::Reset(held)]);
     assert!(!touch_holds("key.sneak"));
     assert_eq!(drain(v, true), [Event::Reset(0)]);
+}
+
+#[test]
+fn warning_limits_mesh_bursts_then_recovers_in_stages() {
+    device_memory(5900);
+    memory_warning();
+    assert_eq!(streaming_budget(), (12, 500));
+    for _ in 0..120 { observe_load(4., 60); }
+    assert_eq!(streaming_budget(), (24, 850));
+    memory_warning();
+    assert_eq!(streaming_budget(), (12, 500));
+    for _ in 0..300 { observe_load(4., 60); }
+    assert_eq!(streaming_budget(), (48, 2000));
+}
+
+#[test]
+fn cpu_load_tracks_the_thermal_frame_interval() {
+    thermal(2);
+    for _ in 0..60 { observe_load(19., 60); }
+    assert!(!LOAD.with_borrow(|load| load.busy));
+    thermal(0);
+    for _ in 0..60 { observe_load(19., 60); }
+    assert!(LOAD.with_borrow(|load| load.busy));
 }

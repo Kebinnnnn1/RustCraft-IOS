@@ -249,17 +249,21 @@ private final class ClientOverlay: ObservableObject {
         }
     }
 
-    private func beginGame(in window: UIWindow) {
-        if requested {
-            launcher = false
-            return
-        }
+    func activateAudio() {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
         } catch {
             NSLog("RustCraft audio session: %@", error.localizedDescription)
+        }
+    }
+
+    private func beginGame(in window: UIWindow) {
+        activateAudio()
+        if requested {
+            launcher = false
+            return
         }
         rc_device_memory(UInt32(clamping: ProcessInfo.processInfo.physicalMemory / 1048576))
         if UserDefaults.standard.bool(forKey: "phoneOverrides") {
@@ -350,6 +354,16 @@ private struct ClientRoot: View {
         }
         .preferredColorScheme(.dark).tint(.ember)
         .onAppear { updateHeat() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: RunLoop.main)) { note in
+                guard !client.launcher,
+                      let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      type == AVAudioSession.InterruptionType.ended.rawValue,
+                      let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
+                      AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
+                else { return }
+                client.activateAudio()
+            }
         .onChange(of: adaptive) { _, _ in updateHeat() }
         .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
             .receive(on: RunLoop.main)) { _ in updateHeat() }
