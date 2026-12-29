@@ -28,7 +28,7 @@ The script verifies the source archive digest on extraction, applies `ios-engine
 3. After setup, reopen once. The launcher supports portrait and landscape. Verified resources remain installed across launches. **Controls** opens the practice screen. **Start Game** switches to landscape before graphics setup. The loading indicator stays visible until the title or game appears. Later cold launches show the launcher again. Returning from an active session resumes the existing game.
 
 4. Use **Worlds → Import world → Add to game** to copy a PC world into the private saves folder. In Horizon open Singleplayer. Removing an import leaves the playable copy intact.
-5. Touch menus directly. Tap the center of the movement pad to toggle Sneak. It stays on as you move. Choose **Touch screen** or **Buttons** under **Controls** or **Settings → Split controls**. Both modes let you drag to aim at the crosshair. Touch screen mode uses a tap to use or place and a 350 ms hold to attack or mine. In Buttons mode the hammer attacks or mines and the hand uses or places. Dragging on the screen only aims. The selection persists across launches. In flight the down arrow under Jump descends. The top-center arrows change hotbar slots. Inventory and pause open the game’s own screens. **Controls** stays a separate diagnostic.
+5. Touch menus directly. Tap the center of the movement pad to toggle Sneak. It stays on as you move. Choose **Touch**, **Buttons** or **Hybrid** under **Controls** or **Settings → Split controls**. All modes let you drag to aim. Touch uses a tap to interact and a 350 ms hold to use a timed item or mine. Buttons uses the hammer to attack and the hand to use. Hybrid keeps tap to interact and hold to mine, with a separate hand button for sustained use. The selection persists across launches. In flight the down arrow under Jump descends. The top-center arrows change hotbar slots. Inventory and pause open the game’s own screens. **Controls** stays a separate diagnostic.
 
 Settings calls `rc_validate_client`. With the client linked, it checks for `Application Support/RustCraft/resources/horizon-resources.json` and validates startup options with Horizon's parser. It does not verify every resource or start the game. The client accepts explicit app directories, player name and an optional server. There is no dedicated server option on this path.
 
@@ -69,7 +69,7 @@ Open **Controls → Edit layout** or **Settings → Split controls → Edit layo
 Drag a button, or select it by name and tap an empty spot in the landscape preview.
 The slider adjusts the selected button from 60% to 200% of its base size.
 Save commits the layout on this device. Cancel discards edits, including resets.
-Attack and Use appear in Buttons mode. Descend replaces Sneak in flight.
+Attack and Use appear in Buttons mode. Hybrid shows Use alone. Descend replaces Sneak in flight.
 Overlapping buttons can cover one another, so use the picker to separate them.
 
 In Add server and Player profile, tap Done above the keyboard or drag the form
@@ -191,3 +191,21 @@ Check startup results before joining. Repeat after restarting to exercise
 the module cache. Compare shared entries only against a server configured
 for the same shared mods. A server listing only SaturationHUD may reject
 additional shared mods once they load.
+
+### Build 21 item interaction checks
+
+Hybrid is the default for new installs. Explicit legacy preferences migrate
+to Touch or Buttons. Start with a Normal Use button for press-and-release
+actions. A Toggle button needs a second tap to release.
+
+Repeat these checks in a local world and on a compatible server.
+
+- Aim at open sky and tap once with a pearl off cooldown. Verify one throw.
+- Carry arrows and hold Use with a bow, aim while charging, then release.
+  Test loading a crossbow and tapping again to fire.
+- In Survival with hunger missing, hold Use to eat. Repeat with a drinkable
+  potion, then test a shield and trident. Try a modded timed-use item.
+- Switch slots mid-hold, open inventory, pause and background the app.
+  Check that use stops and that no new item activates without a fresh press.
+- Verify block placement, container interaction and sustained mining in each
+  mode. In Touch, use a mining tool to test a hold with no item use duration.

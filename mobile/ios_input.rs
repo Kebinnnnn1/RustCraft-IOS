@@ -24,6 +24,9 @@ struct State {
     carry: (f64, f64),
     held: u32,
     delivered: u32,
+    context_action: u32,
+    action_slot: Option<usize>,
+    blocked_actions: u32,
     flying: bool,
     requested: bool,
     running: bool,
@@ -84,12 +87,17 @@ impl State {
         self.carry = (0., 0.);
         self.queue.clear();
         self.held = 0;
+        self.context_action = 0;
+        self.action_slot = None;
+        self.blocked_actions = 0;
         self.queue.push(Event::Reset(self.delivered));
     }
 }
 
 pub(crate) fn touch_holds(mapping: &str) -> bool {
     let bit = match mapping {
+        "key.use" => USE,
+        "key.attack" => ATTACK,
         "key.sneak" => 128,
         "key.sprint" => 256,
         _ => return false,
@@ -175,7 +183,7 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
         }
         match (kind, s.view.map(|v| v.1)) {
             (0, Some(true)) => {
-                s.buttons(mask & 0xffff_09bf);
+                s.buttons(mask & (0xffff_09bf | CONTEXT));
                 if x != 0.0 || y != 0.0 {
                     // Horizon consumes relative motion once per frame. Never
                     // combine across a button, click or other ordered event.
@@ -241,7 +249,26 @@ fn drain(view: *mut c_void, playing: bool) -> Vec<Event> {
     drain_flight(view, playing, false)
 }
 
-pub(crate) fn drain_flight(view: *mut c_void, playing: bool, flying: bool) -> Vec<Event> {
+#[cfg(test)]
+fn drain_flight(view: *mut c_void, playing: bool, flying: bool) -> Vec<Event> {
+    drain_items(view, playing, flying, 0, || false)
+}
+
+const ATTACK: u32 = 32;
+const USE: u32 = 2048;
+// Swift translates the descend icon to Sneak before publishing its mask.
+const CONTEXT: u32 = 4096;
+
+pub(crate) fn drain_items(
+    view: *mut c_void, playing: bool, flying: bool, selected: usize,
+    timed_use: impl FnOnce() -> bool,
+) -> Vec<Event> {
+    // Query item and mod metadata only at the start of a screen hold and
+    // outside the RefCell borrow. Keep the choice fixed until release.
+    let starts = playing && STATE.with_borrow(|s| s.queue.iter().any(|event| {
+        matches!(event, Event::Buttons(a, b) if *a & CONTEXT == 0 && *b & CONTEXT != 0)
+    }));
+    let action = if starts && timed_use() { USE } else { ATTACK };
     let (callback, events) = STATE.with_borrow_mut(|s| {
         let next = Some((view as usize, playing));
         let changed = s.view != next;
@@ -252,7 +279,38 @@ pub(crate) fn drain_flight(view: *mut c_void, playing: bool, flying: bool) -> Ve
         // Flight transitions must not release movement or jump.
         let notify = changed || s.flying != flying;
         s.flying = flying;
-        s.delivered = s.held;
+        let mut previous = s.delivered;
+        // A slot change ends a held action. Require a new press rather than
+        // using the newly selected item with the previous item's gesture.
+        let changed_slot = s.action_slot.is_some_and(|slot| slot != selected);
+        let release = changed_slot && previous & (USE | ATTACK) != 0;
+        if release { previous &= !(USE | ATTACK); }
+        let mut context = s.context_action;
+        let mut blocked = s.blocked_actions;
+        if release { blocked |= s.delivered & (USE | ATTACK); }
+        for event in &mut s.queue {
+            match *event {
+                Event::Reset(_) => { previous = 0; blocked = 0; context = 0; }
+                Event::Buttons(old, raw) => {
+                    if raw & CONTEXT == 0 { context = 0; }
+                    else if old & CONTEXT == 0 { context = action; }
+                    let mut next = (raw & !CONTEXT) | context;
+                    blocked &= next;
+                    next &= !blocked;
+                    *event = Event::Buttons(previous, next);
+                    previous = next;
+                }
+                _ => {}
+            }
+        }
+        if release {
+            let down = s.delivered;
+            s.queue.insert(0, Event::Buttons(down, down & !(USE | ATTACK)));
+        }
+        s.context_action = context;
+        s.blocked_actions = blocked;
+        s.action_slot = (previous & (USE | ATTACK) != 0).then_some(selected);
+        s.delivered = previous;
         if playing && s.smooth {
             // Defer a quarter of the last uninterrupted motion to the next
             // frame. Flush before ordered actions, never across a reset.
@@ -814,4 +872,63 @@ fn highest_shortcut_can_stay_down_across_movement_and_reset() {
     ]);
     submit(3, 0, 0., 0.);
     assert_eq!(drain(v, true), [Event::Reset(key)]);
+}
+
+#[test]
+fn timed_hold_uses_once_and_releases_after_aiming() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    submit(0, CONTEXT, 0., 0.);
+    assert_eq!(drain_items(v, true, false, 0, || true), [Event::Buttons(0, USE)]);
+    assert!(touch_holds("key.use"));
+    assert!(!touch_holds("key.attack"));
+    submit(0, CONTEXT | 1, 3., -2.);
+    assert_eq!(drain_items(v, true, false, 0, || panic!("reclassified hold")),
+        [Event::Buttons(USE, USE | 1), Event::Look(3., -2.)]);
+    submit(0, 1, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Buttons(USE | 1, 1)]);
+    assert!(!touch_holds("key.use"));
+}
+
+#[test]
+fn mining_hold_resets_on_menu_and_tap_is_a_single_use() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    submit(0, 64, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Use]);
+    assert!(!touch_holds("key.use"));
+    submit(0, CONTEXT, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Buttons(0, ATTACK)]);
+    assert!(touch_holds("key.attack"));
+    assert_eq!(drain(v, false), [Event::Reset(ATTACK)]);
+    assert!(!touch_holds("key.attack"));
+}
+
+#[test]
+fn changing_slot_requires_release_before_using_again() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    submit(0, USE, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Buttons(0, USE)]);
+    assert_eq!(drain_items(v, true, false, 1, || false), [Event::Buttons(USE, 0)]);
+    assert!(!touch_holds("key.use"));
+    submit(0, USE | 1, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Buttons(0, 1)]);
+    submit(0, 1, 0., 0.);
+    submit(0, USE | 1, 0., 0.);
+    drain(v, true);
+    assert!(touch_holds("key.use"));
+    submit(3, 0, 0., 0.);
+    assert_eq!(drain(v, true), [Event::Reset(USE | 1)]);
+}
+
+#[test]
+fn context_press_and_release_inside_one_frame_stay_ordered() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    submit(0, CONTEXT, 0., 0.);
+    submit(0, 0, 0., 0.);
+    assert_eq!(drain_items(v, true, false, 0, || true),
+        [Event::Buttons(0, USE), Event::Buttons(USE, 0)]);
+    assert!(!touch_holds("key.use"));
 }

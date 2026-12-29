@@ -89,7 +89,7 @@ struct Preferences: View {
     @AppStorage("buttonScale") private var scale = 1.0
     @AppStorage("leftHand") private var leftHand = false
     @AppStorage("invertY") private var invert = false
-    @AppStorage("actionButtons") private var actionButtons = false
+    @AppStorage("interactionMode") private var interaction: InteractionMode = .hybrid
     var body: some View {
         NavigationStack {
             Form {
@@ -101,11 +101,8 @@ struct Preferences: View {
                     Toggle("Smooth camera turns", isOn: $smoothLook)
                     Text("Spreads some motion over the next frame. Leave off for immediate response.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Picker("Attack and use", selection: $actionButtons) {
-                        Text("Touch screen").tag(false)
-                        Text("Buttons").tag(true)
-                    }.pickerStyle(.segmented)
-                    Text(actionButtons ? "Drag to aim. Use the Attack and Use buttons to mine or place." : "Drag to aim, tap to use or place, and hold to mine.")
+                    InteractionPicker(mode: $interaction)
+                    Text(interaction.hint)
                     Text("In Edit layout, drag to move, pinch to resize, or tap a button for Normal or Toggle mode. Use + to add a hotkey. Sneak defaults to Toggle and Descend to Normal.")
                         .font(.footnote).foregroundStyle(.secondary)
                     slider("Sensitivity", value: $sensitivity, range: 0.25...2.5)
@@ -115,7 +112,7 @@ struct Preferences: View {
                         smoothLook = false
                         layout = Data()
                         sensitivity = 1; opacity = 0.78; scale = 1
-                        leftHand = false; invert = false; actionButtons = false
+                        leftHand = false; invert = false; interaction = .hybrid
                     }
                 }
                 Section("Engine") {

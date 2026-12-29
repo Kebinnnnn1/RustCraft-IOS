@@ -637,12 +637,25 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -596,14 +596,222 @@
+@@ -596,14 +596,237 @@
      }
  }
 
 +#[cfg(target_os = "ios")]
 +impl Game<'_> {
++    // The overlay handles Toggle itself. Apply a physical down/up pair
++    // through the normal gameplay path without a second desktop latch.
++    fn ios_action(&mut self, button: winit::event::MouseButton, down: bool) {
++        let attack = self.settings.toggle_attack;
++        let use_item = self.settings.toggle_use;
++        self.settings.toggle_attack = false;
++        self.settings.toggle_use = false;
++        let result = self.mouse_mapping(button, down, Source::Pad);
++        self.settings.toggle_attack = attack;
++        self.settings.toggle_use = use_item;
++        if let Err(error) = result { self.error = Some(error); }
++    }
++
 +    fn ios_events(&mut self, event_loop: &ActiveEventLoop) {
 +        use crate::ios_input::Event;
 +        if crate::ios_input::take_restore() && self.settings.end_phone_override() {
@@ -704,7 +717,10 @@
 +            (1024, KeyCode::KeyE),
 +        ];
 +        let flying = playing && self.player.as_ref().is_some_and(|p| p.flying);
-+        for event in crate::ios_input::drain_flight(ui.ui_view.as_ptr(), playing, flying) {
++        let events = crate::ios_input::drain_items(ui.ui_view.as_ptr(), playing, flying, self.selected, || {
++            self.held().is_some_and(|stack| self.use_duration(stack) > 0)
++        });
++        for event in events {
 +            match event {
 +                Event::Look(x, y) => self.device_event(
 +                    event_loop,
@@ -712,10 +728,11 @@
 +                    DeviceEvent::MouseMotion { delta: (x, y) },
 +                ),
 +                Event::Use if self.captured => {
-+                    // Queue one gameplay click for the next simulation tick.
-+                    // A tap has no sustained hold and never toggles use.
-+                    if self.sleeping.is_none() {
-+                        self.mouse_mapping_click(MouseButton::Right);
++                    // Queue one click even if the whole tap fell between ticks.
++                    // Never release a separate finger's sustained use.
++                    if !self.right {
++                        self.ios_action(MouseButton::Right, true);
++                        self.ios_action(MouseButton::Right, false);
 +                    }
 +                }
 +                Event::Use => {}
@@ -795,9 +812,7 @@
 +                        if !down && button == MouseButton::Left && self.physical_buttons.contains(&button) {
 +                            mouse(self, button, false);
 +                        } else if !down || self.captured {
-+                            if let Err(error) = self.mouse_mapping(button, down, Source::Pad) {
-+                                self.error = Some(error);
-+                            }
++                            self.ios_action(button, down);
 +                        }
 +                    }
 +                    for (bit, key) in keys {
@@ -860,7 +875,7 @@
          let size = self.options.window_size.map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes =
-@@ -620,10 +806,14 @@
+@@ -620,10 +843,14 @@
          self.unclaimed_window = agent_started && !self.options.offscreen;
          // `--offscreen` renders into a texture: its window would only show white.
          let window_step = startup::step("window.create");
@@ -877,7 +892,7 @@
                  .with_visible(!self.options.offscreen)
                  .with_active(!agent_started),
          ) {
-@@ -652,7 +842,7 @@
+@@ -652,7 +879,7 @@
                  return;
              }
          }
@@ -886,7 +901,7 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -660,6 +850,24 @@
+@@ -660,6 +887,24 @@
          self.previous = Instant::now();
      }
      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -911,7 +926,7 @@
          let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
              && !self.scripted_run()
              && !self.unclaimed_window
-@@ -682,7 +884,7 @@
+@@ -682,7 +927,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -920,7 +935,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +892,7 @@
+@@ -690,7 +935,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -929,7 +944,7 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +954,25 @@
+@@ -752,6 +997,25 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

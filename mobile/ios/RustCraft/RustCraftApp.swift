@@ -165,6 +165,7 @@ private enum EngineLaunch {
 enum RustCraftApp {
     static func main() {
         let player = UserDefaults.standard.string(forKey: "player") ?? "Player"
+        InteractionMode.migrate()
         ModReport.beginLaunch()
         do { try Disk.applyModChanges() }
         catch { EngineLaunch.notice = "Could not apply pending mod changes. " + error.localizedDescription }

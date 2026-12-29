@@ -1,6 +1,35 @@
 import SwiftUI
 import UIKit
 
+enum InteractionMode: String, CaseIterable {
+    case touch, buttons, hybrid
+
+    static func migrate() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "interactionMode") == nil,
+           let buttons = defaults.object(forKey: "actionButtons") as? Bool {
+            defaults.set((buttons ? InteractionMode.buttons : .touch).rawValue, forKey: "interactionMode")
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .touch: return "Tap to use or place. Hold to charge, eat or mine based on the held item."
+        case .buttons: return "Drag to aim. Press the hammer to attack or the hand to use."
+        case .hybrid: return "Tap to use or place. Hold the screen to mine. Hold the hand button to use."
+        }
+    }
+}
+
+struct InteractionPicker: View {
+    @Binding var mode: InteractionMode
+    var body: some View {
+        Picker("Attack and use", selection: $mode) {
+            ForEach(InteractionMode.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+        }.pickerStyle(.segmented)
+    }
+}
+
 private enum ButtonShape: String, Codable, CaseIterable {
     case rounded, square, circle
 }
@@ -48,10 +77,10 @@ private struct Pad {
     let mirrored: Bool
     let flying: Bool
     let active: [UInt32]
-    let buttons: Bool
+    let interaction: InteractionMode
     var sign: CGFloat { mirrored ? -1 : 1 }
 
-    init(size: CGSize, scale: Double, leftHand: Bool, flying: Bool = false, buttons: Bool = false, layout: LayoutMap = [:]) {
+    init(size: CGSize, scale: Double, leftHand: Bool, flying: Bool = false, interaction: InteractionMode = .hybrid, layout: LayoutMap = [:]) {
         self.layout = layout
         self.size = size
         let step = min(54 * CGFloat(scale), size.height / 4.8, size.width / 10)
@@ -63,8 +92,12 @@ private struct Pad {
         spacing = step
         mirrored = leftHand
         self.flying = flying
-        self.buttons = buttons
-        let base = Self.keys.prefix(buttons ? 9 : 7).map { $0 == 128 && flying ? UInt32(4096) : $0 }
+        self.interaction = interaction
+        let base = Self.keys.filter { key in
+            if key == 32 { return interaction == .buttons }
+            if key == 2048 { return interaction != .touch }
+            return true
+        }.map { $0 == 128 && flying ? UInt32(4096) : $0 }
         let shortcuts = Self.slots.filter { Self.binding($0, layout) != "Off" }
         active = (base + shortcuts).filter { layout[$0]?.hidden != true }
     }
@@ -205,8 +238,11 @@ private final class TouchPlane: UIView {
     private var token = UUID()
 
     private func publish(_ dx: CGFloat = 0, _ dy: CGFloat = 0, tap: Bool = false) {
-        let mask = held.values.reduce(UInt32(0), |) | (gesture == 2 ? 32 : 0)
-            | latched
+        var mask = held.values.reduce(UInt32(0), |) | latched
+        if gesture == 2 && mask & 2048 == 0 {
+            // 4096 is a contextual hold on the wire. Descend already maps to 128.
+            mask |= pad.interaction == .touch ? 4096 : 32
+        }
         update?(mask, dx, dy, tap)
     }
 
@@ -229,7 +265,7 @@ private final class TouchPlane: UIView {
             start = touch.timestamp
             distance = 0
             gesture = 0
-            if pad.buttons { continue }
+            if pad.interaction == .buttons { continue }
             let token = UUID()
             self.token = token
             let work = DispatchWorkItem { [weak self] in
@@ -251,7 +287,7 @@ private final class TouchPlane: UIView {
             let p = touch.location(in: self)
             if id == camera {
                 distance = max(distance, hypot(p.x - origin.x, p.y - origin.y))
-                gesture = pad.buttons ? 1 : rc_gesture(gesture, Float(touch.timestamp - start), Float(distance), false, false)
+                gesture = pad.interaction == .buttons ? 1 : rc_gesture(gesture, Float(touch.timestamp - start), Float(distance), false, false)
                 // Do not replay the pre-drag dead zone as one large turn.
                 if gesture == 0 { last = p }
                 if gesture != 0 {
@@ -281,7 +317,7 @@ private final class TouchPlane: UIView {
                 timer = nil
                 let p = touch.location(in: self)
                 distance = max(distance, hypot(p.x - origin.x, p.y - origin.y))
-                tap = !pad.buttons && rc_gesture(gesture, Float(touch.timestamp - start), Float(distance), true, cancelled) == 3
+                tap = pad.interaction != .buttons && rc_gesture(gesture, Float(touch.timestamp - start), Float(distance), true, cancelled) == 3
                 camera = nil
                 gesture = 0
             }
@@ -375,9 +411,9 @@ struct LayoutEditor: View {
     @State private var blocked = false
     @State private var initialScale: Double?
 
-    @AppStorage("actionButtons") private var savedActions = false
+    @AppStorage("interactionMode") private var savedActions: InteractionMode = .hybrid
     @AppStorage("opacity") private var opacity = 0.78
-    @State private var actions = false
+    @State private var actions: InteractionMode = .hybrid
     @State private var flight = false
     @State private var dockTop = true
     @State private var showOptions = false
@@ -459,7 +495,7 @@ struct LayoutEditor: View {
             let zoom = min(1, proxy.size.width / size.width, proxy.size.height / size.height)
             ZStack(alignment: dockTop ? .top : .bottom) {
                 canvas(Pad(size: size, scale: scale, leftHand: mirrored, flying: flight,
-                           buttons: actions, layout: draft))
+                           interaction: actions, layout: draft))
                     .frame(width: size.width, height: size.height)
                     .scaleEffect(zoom)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
@@ -520,7 +556,8 @@ struct LayoutEditor: View {
                     appearanceOptions
                 }
                 Section("Layout") {
-                    Toggle("Attack and Use buttons", isOn: $actions)
+                    InteractionPicker(mode: $actions)
+                    Text(actions.hint).font(.caption)
                     Toggle("Preview flying", isOn: $flight)
                     Button("Reset all", role: .destructive) { draft = [:]; selected = 16 }
                 }
@@ -657,7 +694,7 @@ struct Practice: View {
     @AppStorage("buttonScale") private var scale = 1.0
     @AppStorage("leftHand") private var mirrored = false
     @AppStorage("invertY") private var invert = false
-    @AppStorage("actionButtons") private var actionButtons = false
+    @AppStorage("interactionMode") private var interaction: InteractionMode = .hybrid
     @State private var result = ""
     @State private var held: UInt32 = 0
     @State private var gestureID = UUID()
@@ -673,7 +710,7 @@ struct Practice: View {
             }
             GeometryReader { proxy in
                 let pad = Pad(size: proxy.size, scale: scale, leftHand: mirrored, flying: flying,
-                              buttons: actionButtons, layout: layout)
+                              interaction: interaction, layout: layout)
                 if live && showStats {
                     StatsTile(scale: pad.statsScale)
                         .position(pad.position(Pad.stats)).allowsHitTesting(false)
@@ -697,6 +734,7 @@ struct Practice: View {
                         result = "Hotkey " + Pad.binding(slot, pad.layout)
                     } else if tap || mask & 2048 != 0 { result = "Use / place" }
                     else if mask & 128 != 0 { result = flying ? "Descend" : "Sneaking" }
+                    else if mask & 4096 != 0 { result = "Hold to use or mine" }
                     else if frame.actions & 32 != 0 { result = "Attack / mine" }
                     else if dx != 0 || dy != 0 { result = "Look" }
                     else if mask != 0 { result = "Movement input" }
@@ -727,11 +765,8 @@ struct Practice: View {
                 Spacer()
                 if !live {
                     VStack {
-                        Picker("Actions", selection: $actionButtons) {
-                            Text("Touch screen").tag(false)
-                            Text("Buttons").tag(true)
-                        }.pickerStyle(.segmented).frame(maxWidth: 230)
-                        Text(result.isEmpty ? (actionButtons ? "Hammer to attack · Hand to use" : "Tap to use · Hold to mine") : result)
+                        InteractionPicker(mode: $interaction).frame(maxWidth: 300)
+                        Text(result.isEmpty ? interaction.hint : result)
                             .font(.caption.bold()).allowsHitTesting(false)
                     }.padding(8).glass()
                 }
@@ -750,7 +785,7 @@ struct Practice: View {
                     rc_client_input(8, UInt32(index), Double(code), smoothLook ? 1 : 0)
                 }
             }
-            .onChange(of: actionButtons) { _, _ in
+            .onChange(of: interaction) { _, _ in
                 held = 0
                 result = ""
                 gestureID = UUID()
