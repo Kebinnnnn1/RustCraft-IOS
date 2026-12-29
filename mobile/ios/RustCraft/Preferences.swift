@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import os
 
 struct Face: View {
@@ -280,18 +281,83 @@ struct PerformancePage: View {
     }
 }
 
-// Read the engine's presented frames, not the refresh rate of the display.
+// Keep gameplay updates inside a fixed UIKit view. Changing a digit must
+// never resize the SwiftUI controls hosting the Metal overlay.
 struct FrameReadout: View {
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            Text(Self.snapshot()).font(.caption2.monospacedDigit())
-                .foregroundStyle(.white).padding(6).background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 6))
-        }.allowsHitTesting(false)
+        DiagnosticsPanel()
+            .frame(maxWidth: 320)
+            .frame(height: 58)
+            .allowsHitTesting(false)
+    }
+}
+
+private struct DiagnosticsPanel: UIViewRepresentable {
+    func makeUIView(context: Context) -> DiagnosticsView { DiagnosticsView(frame: .zero) }
+    func updateUIView(_ view: DiagnosticsView, context: Context) {}
+    static func dismantleUIView(_ view: DiagnosticsView, coordinator: ()) { view.stop() }
+}
+
+private final class DiagnosticsView: UIView {
+    private let label = UILabel()
+    private var sampling: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor.black.withAlphaComponent(0.68)
+        layer.cornerRadius = 6
+        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        label.textColor = .white
+        label.numberOfLines = 3
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
     }
 
-    private static func snapshot() -> String {
-        var d = [Float](repeating: 0, count: 10)
-        d.withUnsafeMutableBufferPointer { rc_frame_stats($0.baseAddress) }
+    required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.frame = bounds.insetBy(dx: 6, dy: 4)
+    }
+
+    func stop() {
+        sampling?.cancel()
+        sampling = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        stop()
+        guard window != nil else { return }
+        sampling = Task { @MainActor [weak self] in
+            var memory = "Memory pending"
+            var tick = 0
+            while !Task.isCancelled {
+                guard self?.window != nil else { return }
+                if UIApplication.shared.applicationState == .active {
+                    // The frame bridge reads thread-local state on the game thread.
+                    self?.refresh(memory: memory)
+                    if tick % 5 == 0 {
+                        memory = await Task.detached(priority: .utility) {
+                            DiagnosticsView.footprint()
+                        }.value
+                    }
+                    tick += 1
+                }
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                catch { return }
+            }
+        }
+    }
+
+    private func refresh(memory: String) {
+        let next = Self.snapshot(memory: memory)
+        guard next != label.text else { return }
+        UIView.performWithoutAnimation { self.label.text = next }
+    }
+
+    nonisolated private static func footprint() -> String {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let capacity = Int(count)
@@ -300,12 +366,17 @@ struct FrameReadout: View {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
             }
         }
-        let memory = status == KERN_SUCCESS ? "App \(info.phys_footprint / 1048576) MiB" : "Memory unavailable"
-        guard d[9] > 0 else { return memory + " · Waiting for gameplay" }
+        return status == KERN_SUCCESS ? "App \(info.phys_footprint / 1048576) MiB" : "Memory unavailable"
+    }
+
+    private static func snapshot(memory: String) -> String {
+        var d = [Float](repeating: 0, count: 10)
+        d.withUnsafeMutableBufferPointer { rc_frame_stats($0.baseAddress) }
+        guard d[9] > 0, d.allSatisfy({ $0.isFinite }) else { return memory + " · Waiting for gameplay" }
         let gpu = d[4] < 0 ? "—" : String(format: "%.1f", d[4])
         let low = d[9] < 100 ? "—" : String(format: "%.0f", d[2])
         return String(format: "%.0f FPS · %.0f avg · 1%% low %@", d[0], d[1], low)
             + String(format: "\nCPU %.1f · GPU %@ ms · %.0f×%.0f", d[3], gpu, d[5], d[6])
-            + "\n\(Int(d[7])) chunks · \(Int(d[8])) uploads queued · \(memory)"
+            + String(format: "\n%.0f chunks · %.0f queued · %@", d[7], d[8], memory)
     }
 }

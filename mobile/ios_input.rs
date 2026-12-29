@@ -397,7 +397,9 @@ pub fn diagnostics() -> [f32; 10] {
         out[1] = 1000. * n as f32 / times[..n].iter().sum::<f32>();
         if n >= 100 {
             let tail = n.div_ceil(100);
-            times[..n].sort_unstable_by(f32::total_cmp);
+            // Only the slowest tail matters. Partition the copy without
+            // sorting all 300 samples on the UIKit thread.
+            times[..n].select_nth_unstable_by(n - tail, f32::total_cmp);
             out[2] = 1000. * tail as f32 / times[n-tail..n].iter().sum::<f32>();
         }
         out
@@ -618,4 +620,17 @@ fn keyboard_requests_are_menu_only() {
     drain(v, true);
     submit(7, 1, 0., 0.);
     assert!(drain(v, true).is_empty());
+}
+
+#[test]
+fn diagnostics_preserve_history_and_include_scattered_slow_frames() {
+    FRAMES.with_borrow_mut(|f| *f = Frames::default());
+    for i in 0..201 {
+        record_frame(match i { 0 => 60., 88 => 30., 127 => 60., _ => 10. },
+                     4., Some(5.), [900, 450], 12, 4);
+    }
+    let sample = diagnostics();
+    assert_eq!(sample[2], 20.);
+    assert_eq!(sample, diagnostics());
+    assert_eq!(FRAMES.with_borrow(|f| f.times[0]), 60.);
 }
