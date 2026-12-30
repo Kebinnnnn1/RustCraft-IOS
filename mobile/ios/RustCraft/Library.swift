@@ -54,12 +54,6 @@ struct SavedServer: Identifiable, Codable {
     let port: UInt16
 }
 
-struct ImportFailure: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
-}
-
 enum Disk {
     static let root = URL.applicationSupportDirectory.appendingPathComponent("RustCraft", isDirectory: true)
     static let servers = root.appendingPathComponent("servers.json")
@@ -80,32 +74,24 @@ enum Disk {
     }
     static var hasClientResources: Bool { prepared(resources) }
 
-    static func installResources(_ folder: URL, zipped: Bool, progress: Progress) throws {
-        // The picker holds the security scope until this coordinated read finishes.
+    static func installResources(_ file: ImportFile, progress: Progress) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let staging = root.appendingPathComponent(".resources-" + UUID().uuidString)
         defer { try? fm.removeItem(at: staging) }
-        var problem: NSError?
-        var copied: Result<Void, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: folder, options: [], error: &problem) { source in
-            copied = Result {
-                progress.completedUnitCount = 1
-                if zipped {
-                    guard rc_unpack_resources(source.path, staging.path) else {
-                        throw ImportFailure("Could not extract the ZIP. Check that it’s downloaded, unencrypted, and you have enough free space.")
-                    }
-                    return
+        try file.read { source in
+            progress.completedUnitCount = 1
+            if file.source == .zip {
+                guard rc_unpack_resources(source.path, staging.path) else {
+                    throw ImportFailure("Could not extract the ZIP. Check that it’s downloaded, unencrypted, and you have enough free space.")
                 }
-                guard prepared(source) else {
-                    throw ImportFailure("Open the prepared 26.4 folder containing horizon-resources.json, assets, data, worldgen, asset-index.json and block-tags.json. Make sure all files are downloaded.")
-                }
-                try fm.copyItem(at: source, to: staging)
+                return
             }
+            guard prepared(source) else {
+                throw ImportFailure("Open the prepared 26.4 folder containing horizon-resources.json, assets, data, worldgen, asset-index.json and block-tags.json. Make sure all files are downloaded.")
+            }
+            try fm.copyItem(at: source, to: staging)
         }
-        if let problem { throw problem }
-        guard let copied else { throw ImportFailure("Could not read the resource folder.") }
-        try copied.get()
         progress.completedUnitCount = 2
         var scanError: Error?
         guard let files = fm.enumerator(at: staging, includingPropertiesForKeys: [.isSymbolicLinkKey],
@@ -228,17 +214,8 @@ enum Disk {
         return items.sorted { $0.date > $1.date }
     }
 
-    static func add(_ url: URL, kind: ContentKind) throws -> LocalItem {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        var problem: NSError?
-        var result: Result<LocalItem, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &problem) { source in
-            result = Result { try copy(source, kind: kind) }
-        }
-        if let problem { throw problem }
-        guard let result else { throw ImportFailure("The selected file is unavailable.") }
-        return try result.get()
+    static func add(_ file: ImportFile, kind: ContentKind) throws -> LocalItem {
+        try file.read { try copy($0, kind: kind) }
     }
 
     static func copy(_ source: URL, kind: ContentKind, storedName: String? = nil) throws -> LocalItem {
@@ -398,9 +375,11 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var serverError: String?
     @Published private(set) var batchFraction = 0.0
     @Published private(set) var retryCount = 0
-    private var retryBatch: (urls: [URL], kind: ContentKind, name: String?)?
+    private var retryBatch: (files: [ImportFile], kind: ContentKind, name: String?)?
     private var readingItems = false
     private var readingServers = false
+    // Inline feedback remains visible even while UIKit is dismissing Files.
+    @Published var importResult: String?
     @Published var problem: String?
     @Published var selectedSkin = UserDefaults.standard.string(forKey: "skin") ?? "" {
         didSet { UserDefaults.standard.set(selectedSkin, forKey: "skin") }
@@ -433,7 +412,7 @@ final class LibraryStore: ObservableObject {
 
     func retryPacks() async {
         guard let batch = retryBatch else { return }
-        await addPacks(batch.urls, kind: batch.kind, storedName: batch.name)
+        await addPacks(batch.files, kind: batch.kind, storedName: batch.name)
     }
     func clearRetry() {
         retryBatch = nil
@@ -445,49 +424,61 @@ final class LibraryStore: ObservableObject {
             servers = list
         } catch { problem = error.localizedDescription }
     }
-    func add(_ url: URL, kind: ContentKind) async {
-        guard !busy else { return }
+    func add(_ file: ImportFile, kind: ContentKind) async {
+        guard !busy else { importResult = "Another import is in progress."; return }
+        importResult = nil
         busy = true
-        defer { busy = false }
+        batchProgress = "Importing " + file.url.lastPathComponent
+        batchFraction = 0
+        defer { busy = false; batchProgress = "" }
         do {
-            let item = try await Task.detached(priority: .userInitiated) { try Disk.add(url, kind: kind) }.value
+            let item = try await Task.detached(priority: .userInitiated) { try Disk.add(file, kind: kind) }.value
             items.insert(item, at: 0)
-            if kind == .mod { problem = "Installed \(item.name). Close RustCraft and reopen it to load the mod." }
-            if kind == .skin { selectedSkin = item.id.uuidString; problem = "Imported and selected " + item.name }
-        } catch { problem = error.localizedDescription }
+            switch kind {
+            case .mod: importResult = "Installed \(item.name). Close RustCraft and reopen it to load the mod."
+            case .skin:
+                selectedSkin = item.id.uuidString
+                importResult = "Imported and selected " + item.name
+            case .world: importResult = "Imported \(item.name). Tap Add to game to play it."
+            default: importResult = "Imported " + item.name
+            }
+        } catch { importResult = file.url.lastPathComponent + " · " + error.localizedDescription }
     }
-    func addPacks(_ urls: [URL], kind: ContentKind, storedName: String? = nil) async {
-        guard !busy, !urls.isEmpty, kind.packDirectory != nil else { return }
+    func addPacks(_ files: [ImportFile], kind: ContentKind, storedName: String? = nil) async {
+        guard !busy else { importResult = "Another import is in progress."; return }
+        guard !files.isEmpty, kind.packDirectory != nil else { importResult = "Choose a resource or shader pack."; return }
         busy = true
+        importResult = nil
         clearRetry()
         batchFraction = 0
         defer { busy = false; batchProgress = "" }
-        var failedURLs: [URL] = []
+        var failedFiles: [ImportFile] = []
         var failures: [String] = []
-        for (index, url) in urls.enumerated() {
-            batchProgress = "\(kind.rawValue) · \(index + 1) of \(urls.count) · \(storedName ?? url.lastPathComponent)"
+        for (index, file) in files.enumerated() {
+            let url = file.url
+            batchProgress = "\(kind.rawValue) · \(index + 1) of \(files.count) · \(storedName ?? url.lastPathComponent)"
             do {
                 let item = try await Task.detached(priority: .userInitiated) {
                     if let storedName { return try Disk.copy(url, kind: kind, storedName: storedName) }
-                    return try Disk.add(url, kind: kind)
+                    return try Disk.add(file, kind: kind)
                 }.value
                 items.insert(item, at: 0)
             } catch {
-                failedURLs.append(url)
+                failedFiles.append(file)
                 failures.append((storedName ?? url.lastPathComponent) + " · " + error.localizedDescription)
             }
-            batchFraction = Double(index + 1) / Double(urls.count)
+            batchFraction = Double(index + 1) / Double(files.count)
         }
-        if !failedURLs.isEmpty {
-            retryBatch = (failedURLs, kind, storedName)
-            retryCount = failedURLs.count
+        if !failedFiles.isEmpty {
+            retryBatch = (failedFiles, kind, storedName)
+            retryCount = failedFiles.count
         }
-        let count = urls.count - failures.count
+        let count = files.count - failures.count
         let path = kind == .shader ? "Options → Horizon Settings → Shader Packs" : "Options → Resource Packs"
-        var summary = "Installed \(count) of \(urls.count)."
+        var summary = "Installed \(count) of \(files.count)."
         if count > 0 { summary += " Enable in " + path + "." }
         if !failures.isEmpty { summary += "\n\n" + failures.joined(separator: "\n") }
-        problem = summary
+        importResult = summary
     }
 
     func remove(_ item: LocalItem) async {
@@ -511,6 +502,7 @@ final class LibraryStore: ObservableObject {
         do {
             try await Task.detached(priority: .userInitiated) { try Disk.installWorld(item) }.value
             await refreshGame(servers: false)
+            importResult = nil
             problem = "Open Play → Singleplayer to find your world. Progress is saved separately from this import."
         } catch { problem = error.localizedDescription }
     }
@@ -589,40 +581,49 @@ struct FilesPage: View {
     let worlds: Bool
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var files: FilesPicker
-    @State private var localFiles: [URL] = []
     @State private var removing: LocalItem?
     private var entries: [LocalItem] { store.items.filter { ($0.kind == .world) == worlds } }
-    private func pick(_ type: ContentKind, _ source: ImportSource = .folder) {
-        files.open(source, store: store, multiple: type.packDirectory != nil) { urls in
-            importFiles(urls, type)
-        }
-    }
-
-    private func importFiles(_ urls: [URL], _ type: ContentKind) {
-        guard let first = urls.first else { store.problem = "Files returned no selection."; return }
+    private func importFiles(_ selection: [ImportFile], _ type: ContentKind) {
+        guard let first = selection.first else { store.importResult = "Files returned no selection."; return }
         expanded = type
         Task {
-            if type.packDirectory != nil { await store.addPacks(urls, kind: type) }
+            if type.packDirectory != nil { await store.addPacks(selection, kind: type) }
             else { await store.add(first, kind: type) }
         }
     }
 
-    private func scanImports() async {
-        do {
-            localFiles = try await Task.detached(priority: .utility) {
-                let folder = URL.documentsDirectory.appendingPathComponent("Imports", isDirectory: true)
-                let fm = FileManager.default
-                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-                guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
-                    throw ImportFailure("Imports cannot be a linked folder.")
-                }
-                return try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
-                                                  options: .skipsHiddenFiles).filter {
-                    let info = try $0.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                    return info.isRegularFile == true && info.isSymbolicLink != true
-                }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-            }.value
-        } catch { store.problem = error.localizedDescription }
+    private func pick(_ type: ContentKind, _ source: ImportSource, multiple: Bool = false) {
+        files.open(source, store: store, multiple: multiple) { importFiles($0, type) }
+    }
+
+    @ViewBuilder private func importOptions(_ type: ContentKind) -> some View {
+        switch type {
+        case .skin:
+            Button("Choose PNG") { pick(type, .png) }
+        case .mod:
+            Button("Choose .hmod or ZIP") { pick(type, .modArchive) }
+            Button("Choose folder") { pick(type, .folder) }
+        case .world:
+            Button("Choose world folder") { pick(type, .folder) }
+        case .pack, .shader:
+            Button("Choose one ZIP") { pick(type, .zip) }
+            Button("Choose multiple ZIPs") { pick(type, .zip, multiple: true) }
+            Button("Choose folder") { pick(type, .folder) }
+            Button("Choose multiple folders") { pick(type, .folder, multiple: true) }
+        }
+        Divider()
+        Button("Local Imports") {
+            let sources: [ImportSource]
+            switch type {
+            case .skin: sources = [.png]
+            case .mod: sources = [.modArchive, .folder]
+            case .world: sources = [.folder]
+            case .pack, .shader: sources = [.zip, .folder]
+            }
+            files.local = LocalRequest(title: type.rawValue, sources: sources, multiple: type.packDirectory != nil) {
+                importFiles($0, type)
+            }
+        }
     }
 
     private var importBadge: some View {
@@ -630,22 +631,6 @@ struct FilesPage: View {
             .font(.subheadline.bold()).foregroundStyle(Color.flame)
             .padding(.horizontal, 12).frame(minHeight: 44)
             .background(Color(red: 0.23, green: 0.18, blue: 0.15), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    @ViewBuilder private func importButton(_ type: ContentKind) -> some View {
-        if type == .skin {
-            Button { pick(.skin, .png) } label: { importBadge }
-        } else {
-            Menu {
-                if type == .mod {
-                    Button("Horizon mod (.hmod or ZIP)") { pick(.mod, .modArchive) }
-                    Button("Horizon mod folder") { pick(.mod) }
-                } else {
-                    Button("Select ZIP files") { pick(type, .zip) }
-                    Button("Choose folders") { pick(type, .folder) }
-                }
-            } label: { importBadge }
-        }
     }
 
     @ViewBuilder private func category(_ title: String, _ type: ContentKind, _ hint: String) -> some View {
@@ -669,22 +654,12 @@ struct FilesPage: View {
                 }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                     .contentShape(Rectangle())
             }.accessibilityValue(open ? "Expanded" : "Collapsed")
-            importButton(type).accessibilityLabel("Import " + title).disabled(store.busy)
+            Menu { importOptions(type) } label: { importBadge }
+                .accessibilityLabel("Import " + title).disabled(store.busy)
         }.padding(14).glass(16)
         if open {
             Text(hint).font(.footnote).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
-            let extensions = type == .skin ? ["png"] : type == .mod ? ["hmod", "zip"] : ["zip"]
-            let matches = localFiles.filter { extensions.contains($0.pathExtension.lowercased()) }
-            Text("Files stuck? Copy files to On My iPhone → RustCraft → Imports, then scan below.")
-                .font(.footnote).foregroundStyle(.secondary)
-            Button("Scan local imports") { Task { await scanImports() } }
-            if type.packDirectory != nil && matches.count > 1 {
-                Button("Import all local ZIPs") { importFiles(matches, type) }.disabled(store.busy)
-            }
-            ForEach(matches, id: \.self) { url in
-                Button("Import " + url.lastPathComponent) { importFiles([url], type) }.disabled(store.busy)
-            }
             itemRows(items)
         }
     }
@@ -712,7 +687,7 @@ struct FilesPage: View {
                     }.disabled(store.busy).frame(minHeight: 44)
                 } else if item.kind == .pack && !item.installed {
                     Button("Install") {
-                        Task { await store.addPacks([item.file], kind: .pack, storedName: item.name) }
+                        Task { await store.addPacks([ImportFile(local: item.file, source: .folder)], kind: .pack, storedName: item.name) }
                     }.disabled(store.busy).foregroundStyle(Color.ember).frame(minHeight: 44)
                 } else if item.kind == .world {
                     Button("Add to game") { Task { await store.install(item) } }
@@ -756,7 +731,7 @@ struct FilesPage: View {
                 category("Shaders", .shader, "Choose ZIPs or folders containing shaders/. Enable them in Options → Horizon Settings → Shader Packs.")
                 category("Skins", .skin, "Import a 64 × 64 or 64 × 32 PNG to use with your profile.")
             }.padding(.vertical, 12)
-        }.task { await scanImports(); report = await Task.detached(priority: .utility) { ModReport.read() }.value }
+        }.task { report = await Task.detached(priority: .utility) { ModReport.read() }.value }
     }
 
     var body: some View {
@@ -767,7 +742,7 @@ struct FilesPage: View {
                          icon: "mountain.2") {
                     if store.busy { ProgressView() }
                     else {
-                        Button { pick(.world) } label: {
+                        Menu { importOptions(.world) } label: {
                             Label("Import world", systemImage: "folder.badge.plus")
                         }.frame(minHeight: 44)
                     }

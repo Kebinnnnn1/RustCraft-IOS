@@ -216,14 +216,24 @@ Repeat these checks in a local world and on a compatible server.
 - Verify block placement, container interaction and sustained mining in each
   mode. In Touch, use a mining tool to test a hold with no item use duration.
 
-## Build 23 launcher and pack imports
+## Build 25 imports
+
+For one file, choose **Choose one ZIP**, **Choose .hmod or ZIP** or **Choose PNG** and tap the file. For folders, go inside the desired folder before tapping **Open**. The launcher shows progress and an import result above the tabs. Tap the result for the complete message.
+
+If the system Files picker stalls, use **Local Imports**.
+
+1. Launch RustCraft once to create **On My iPhone → RustCraft → Imports**. In Files, copy a fully downloaded file or folder directly into **Imports**. The original and the local copy remain yours.
+2. In RustCraft, open the relevant import menu and choose **Local Imports**. Use **Prepare resources** during initial setup, **Settings → Import game resources** before starting Horizon, **Worlds → Import world** for a world folder, or **Library → Import** next to the desired category.
+3. Tap **Refresh** if needed, select the items, then tap **Import**. Only resource packs and shaders allow multiple selections. This list filters by file extension and includes folders for categories that accept them. The installer validates the contents before installation. World folders need a top-level level.dat. Choose **Add to game** after importing a world.
+
+## Launcher and pack imports
 
 Home → Graphics and Settings → Performance open the same presets. With overrides off, Home shows Managed by Horizon. Home → Touch mode opens the controls preferences. The large Controls button opens practice mode. Tap your avatar to change your profile.
 
 Library, Worlds and Servers load on first use. Tap a Library category to expand it, or choose its Import button directly. You can switch tabs during an import. The progress bar counts completed selections. After a partial failure, return to Library and choose Retry failed imports to retry those selections in the current session. Re-select files if their provider has revoked access.
 
 
-Open **Library → Resource Packs** or **Library → Shaders**. Tap **Import → Select ZIP files**, select multiple archives from Files and confirm. Use **Choose folders** for extracted packs. Pick one category per batch. A resource pack needs a nonempty `pack.mcmeta`. A shader pack needs a `shaders/` directory. A single enclosing directory is supported. Collections containing multiple pack roots should be split into separate selections.
+Open **Library → Resource Packs** or **Library → Shaders**. Tap **Import → Choose multiple ZIPs**, select multiple archives from Files and confirm. Use **Choose multiple folders** for extracted packs. Pick one category per batch. A resource pack needs a nonempty `pack.mcmeta`. A shader pack needs a `shaders/` directory. A single enclosing directory is supported. Collections containing multiple pack roots should be split into separate selections.
 
 The launcher stages one selection at a time and moves each successful pack into Horizon's `resourcepacks/` or `shaderpacks/` directory. Existing names are preserved. A failed selection does not roll back the other files. Older library-only resource packs have an **Install** button. Installing makes a separate game copy.
 

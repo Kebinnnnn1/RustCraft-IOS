@@ -226,7 +226,7 @@ private final class ClientOverlay: ObservableObject {
     }
     @Published var rotationError = false
     @Published private(set) var rotating = false
-    private var requested = false
+    private(set) var requested = false
 
     func start() {
         guard linked, launcher, !rotating else { return }
@@ -300,7 +300,8 @@ private final class ClientOverlay: ObservableObject {
         }
         linked = true
         let controller: UIHostingController<ClientRoot>
-        if let existing = host, existing.parent === parent {
+        let attaching = host?.parent !== parent
+        if let existing = host, !attaching {
             controller = existing
         } else {
             host?.willMove(toParent: nil)
@@ -310,16 +311,23 @@ private final class ClientOverlay: ObservableObject {
             parent.addChild(controller)
             controller.view.backgroundColor = .clear
             controller.view.isOpaque = false
-            controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            view.addSubview(controller.view)
-            controller.didMove(toParent: parent)
+            controller.view.translatesAutoresizingMaskIntoConstraints = false
             host = controller
+        }
+        // Follow the actual container across picker presentation and rotation.
+        if controller.view.superview !== view {
+            view.addSubview(controller.view)
+            NSLayoutConstraint.activate([
+                controller.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                controller.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                controller.view.topAnchor.constraint(equalTo: view.topAnchor),
+                controller.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            ])
+            if attaching { controller.didMove(toParent: parent) }
         }
         // Metal installs its layer after the launcher. Keep the transparent
         // controls above it even when a resource reload replaces that layer.
-        if controller.view.superview !== view { view.addSubview(controller.view) }
         controller.view.layer.zPosition = 100
-        controller.view.frame = view.bounds
         controller.view.isUserInteractionEnabled = true
         view.bringSubviewToFront(controller.view)
         controller.view.setNeedsLayout()
@@ -483,9 +491,7 @@ enum Panel: String, Identifiable {
     var id: String { rawValue }
 }
 
-enum ImportSource: String, Identifiable {
-    case zip, folder, modArchive, png
-
+extension ImportSource {
     var contentTypes: [UTType] {
         switch self {
         case .png: return [.png]
@@ -497,41 +503,122 @@ enum ImportSource: String, Identifiable {
             return [UTType(importedAs: "org.horizon-rust.hmod"), .zip, .data]
         }
     }
-    var id: String { rawValue }
 }
 
-// Present from the launcher's own window, including when hosted inside winit.
-// Consume selections in the delegate, independently of SwiftUI sheet dismissal.
+// Use a SwiftUI list for the shared Imports folder. This path never presents
+// a document picker or needs an iCloud document provider.
+struct LocalRequest: Identifiable {
+    let id = UUID()
+    let title: String
+    let sources: [ImportSource]
+    let multiple: Bool
+    let receive: ([ImportFile]) -> Void
+}
+
+private struct LocalImportList: View {
+    let request: LocalRequest
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [ImportFile] = []
+    @State private var checked = Set<URL>()
+    @State private var scanning = true
+    @State private var error: String?
+
+    private func reload() async {
+        scanning = true
+        defer { scanning = false }
+        do {
+            let sources = request.sources
+            items = try await Task.detached(priority: .userInitiated) {
+                try LocalImports.scan(sources)
+            }.value
+            checked.formIntersection(items.map(\.url))
+            error = nil
+        } catch {
+            items = []
+            checked.removeAll()
+            self.error = error.localizedDescription
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("In Files, copy your downloaded items to On My iPhone → RustCraft → Imports. Come back here and tap Refresh.")
+                        .font(.subheadline)
+                    Button("Refresh") { Task { await reload() } }.disabled(scanning)
+                }
+                Section(request.title) {
+                    if scanning { ProgressView("Checking Imports…") }
+                    else if let error { Text(error) }
+                    else if items.isEmpty { Text("No matching items in Imports.").foregroundStyle(.secondary) }
+                    else {
+                        ForEach(items, id: \.url) { item in
+                            Button {
+                                if !checked.insert(item.url).inserted { checked.remove(item.url) }
+                                else if !request.multiple { checked = [item.url] }
+                            } label: {
+                                HStack {
+                                    Label(item.url.lastPathComponent, systemImage: item.source == .folder ? "folder" : "doc")
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: checked.contains(item.url) ? "checkmark.circle.fill" : "circle")
+                                }.contentShape(Rectangle())
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Local Imports").navigationBarTitleDisplayMode(.inline)
+            .task { await reload() }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(checked.count > 1 ? "Import (\(checked.count))" : "Import") {
+                        let selection = items.filter { checked.contains($0.url) }
+                        checked.removeAll()
+                        dismiss()
+                        if !selection.isEmpty { request.receive(selection) }
+                    }.disabled(scanning || checked.isEmpty)
+                }
+            }
+        }
+    }
+}
+
+// Keep one delegate for the launcher's lifetime. UIKit owns dismissal. Start
+// reading in the delegate even if the transition is interrupted or cancelled.
 @MainActor
-final class FilesPicker: NSObject, ObservableObject, UIDocumentPickerDelegate {
+final class FilesPicker: NSObject, ObservableObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    @Published var local: LocalRequest?
     weak var anchor: UIView?
     private weak var active: UIDocumentPickerViewController?
     private var receive: (([URL]) -> Void)?
 
     func open(_ source: ImportSource, store: LibraryStore, multiple: Bool = false,
-              receive: @escaping ([URL]) -> Void) {
+              receive: @escaping ([ImportFile]) -> Void) {
         func present(_ retries: Int) {
             guard let root = anchor?.window?.rootViewController else {
-                store.problem = "Could not open Files. Return to the launcher and try again."
+                store.importResult = "Could not open Files. Try Local Imports."
                 return
             }
-            var host = root
-            while let modal = host.presentedViewController {
-                if modal is UIAlertController || modal.isBeingDismissed {
-                    guard retries > 0 else { store.problem = "Close the dialog and try importing again."; return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { present(retries - 1) }
-                    return
-                }
-                host = modal
+            // Wait for the setup dialog or menu to leave the presentation stack.
+            guard root.presentedViewController == nil else {
+                guard retries > 0 else { store.importResult = "Close the dialog and try again."; return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { present(retries - 1) }
+                return
             }
-            guard !(host is UIDocumentPickerViewController) else { return }
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: source.contentTypes, asCopy: false)
+            store.importResult = nil
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: source.contentTypes, asCopy: source.asCopy)
             picker.allowsMultipleSelection = multiple
-            picker.modalPresentationStyle = .fullScreen
             picker.delegate = self
-            self.receive = receive
+            picker.presentationController?.delegate = self
+            self.receive = { urls in
+                guard !urls.isEmpty else { store.importResult = "Files returned no items. Try Local Imports."; return }
+                receive(urls.map { ImportFile(picked: $0, source: source) })
+            }
             active = picker
-            host.present(picker, animated: true)
+            root.present(picker, animated: true)
         }
         DispatchQueue.main.async { present(10) }
     }
@@ -541,22 +628,19 @@ final class FilesPicker: NSObject, ObservableObject, UIDocumentPickerDelegate {
         let callback = receive
         receive = nil
         active = nil
-        // A small import may report success before UIKit can present an alert.
-        if controller.isBeingDismissed {
-            if controller.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in
-                callback?(urls)
-            }) != true { callback?(urls) }
-        } else if controller.presentingViewController != nil {
-            controller.dismiss(animated: true) { callback?(urls) }
-        } else {
-            callback?(urls)
-        }
+        callback?(urls)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         guard controller === active else { return }
         receive = nil
         active = nil
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if let picker = presentationController.presentedViewController as? UIDocumentPickerViewController {
+            documentPickerWasCancelled(picker)
+        }
     }
 }
 
@@ -577,15 +661,14 @@ struct Launcher: View {
     @StateObject private var files = FilesPicker()
 
     private func selectResources(_ source: ImportSource) {
-        files.open(source, store: store) { urls in
-            guard let url = urls.first else { store.problem = "Files returned no selection."; return }
-            importSelection(url, source: source)
-        }
+        files.open(source, store: store, receive: importSelection)
     }
 
-    @MainActor private func importSelection(_ url: URL, source: ImportSource) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        let archive = source == .zip
+    @MainActor private func importSelection(_ selection: [ImportFile]) {
+        guard let file = selection.first else { store.importResult = "Choose one ZIP or folder."; return }
+        guard !importing, !store.busy else { store.importResult = "Another import is in progress."; return }
+        store.importResult = nil
+        let url = file.url
         let idle = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         let progress = Progress(totalUnitCount: 3)
@@ -595,14 +678,13 @@ struct Launcher: View {
         preparationText = "Opening \(url.lastPathComponent)…"
         Task {
             defer {
-                if scoped { url.stopAccessingSecurityScopedResource() }
                 UIApplication.shared.isIdleTimerDisabled = idle
                 importing = false
                 preparationText = ""
             }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try Disk.installResources(url, zipped: archive, progress: progress)
+                    try Disk.installResources(file, progress: progress)
                     guard Disk.hasClientResources else {
                         throw ImportFailure("The installed resources failed verification.")
                     }
@@ -610,7 +692,7 @@ struct Launcher: View {
                 ready = true
                 scheduleLaunch()
             } catch {
-                store.problem = "Could not import \(url.lastPathComponent). \(error.localizedDescription)"
+                store.importResult = "Could not import \(url.lastPathComponent). \(error.localizedDescription)"
             }
         }
     }
@@ -619,11 +701,14 @@ struct Launcher: View {
     @State private var startedAt = Date()
     @State private var preparationText = ""
     @State private var ready = EngineLaunch.resourcesReady
+    @State private var needsReopen = false
+    private var canPlay: Bool { client.linked && ready && !needsReopen }
     @MainActor private func scheduleLaunch() {
         do {
             EngineLaunch.resourcesReady = true
+            needsReopen = true
             try EngineLaunch.request()
-            store.problem = "Resources ready. Close RustCraft from the app switcher and reopen it once. Choose Start Game or Controls when you’re ready."
+            store.importResult = "Resources ready. Close RustCraft from the app switcher and reopen it once. Choose Start Game or Controls when you’re ready."
         } catch { store.problem = error.localizedDescription }
     }
     @MainActor private func prepare() async {
@@ -675,7 +760,7 @@ struct Launcher: View {
         if checking { return "Checking files…" }
         if importing { return "Preparing…" }
         if client.rotating { return "Rotating…" }
-        if client.linked && ready { return "Start Game" }
+        if canPlay { return "Start Game" }
         return ready ? "Reopen app" : "Prepare resources"
     }
 
@@ -693,7 +778,7 @@ struct Launcher: View {
                     return
                 }
                 guard !store.busy, page == .home, panel == nil, !practice else { return }
-                if client.linked { client.start() } else { scheduleLaunch() }
+                if canPlay { client.start() } else { scheduleLaunch() }
             }
         } else if Preparation.pack != nil {
             Task { await prepare() }
@@ -722,6 +807,12 @@ struct Launcher: View {
             if page == .settings {
                 Divider()
                 row("Player profile", player, .profile)
+                if !client.requested {
+                    Divider()
+                    Button("Import game resources") { chooseResources = true }
+                        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                        .disabled(store.busy)
+                }
             }
         }.padding(.horizontal, 18).glass(16)
     }
@@ -732,15 +823,15 @@ struct Launcher: View {
                 Text("Play").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("HORIZON  /  26.4").font(.caption.bold()).tracking(1.6).foregroundStyle(Color.flame)
-                    Text(client.linked && ready ? "Ready to play" : ready ? "Resources ready" : "Set up Horizon")
+                    Text(canPlay ? "Ready to play" : ready ? "Resources ready" : "Set up Horizon")
                         .font(.title2.bold()).padding(.top, 8)
-                    Text(client.linked && ready ? "Resources prepared" : ready ? "Reopen RustCraft to finish setup" : "Prepare your 26.4 resources to play")
+                    Text(canPlay ? "Resources prepared" : ready ? "Reopen RustCraft to finish setup" : "Prepare your 26.4 resources to play")
                         .font(.subheadline).foregroundStyle(.secondary)
                     PixelHills().frame(height: 64).accessibilityHidden(true)
                 }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 10)
                     .background(Color(red: 0.14, green: 0.18, blue: 0.23), in: RoundedRectangle(cornerRadius: 18))
                 Button(action: play) {
-                    Label(primaryTitle, systemImage: client.linked && ready ? "play.fill" : "arrow.down.circle.fill")
+                    Label(primaryTitle, systemImage: canPlay ? "play.fill" : "arrow.down.circle.fill")
                         .font(.headline).foregroundStyle(Color.night)
                         .frame(maxWidth: .infinity, minHeight: 60)
                         .background(Color.flame, in: RoundedRectangle(cornerRadius: 15))
@@ -811,17 +902,29 @@ struct Launcher: View {
                     Avatar().frame(width: 30, height: 30).frame(width: 44, height: 44).glass(22)
                 }.accessibilityLabel("Player profile, \(player)")
             }
+            if let message = store.importResult {
+                HStack(spacing: 8) {
+                    Button { store.problem = message } label: {
+                        Text(message).font(.subheadline).multilineTextAlignment(.leading)
+                            .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Button { store.importResult = nil } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Dismiss import result")
+                }.padding(.leading, 12).padding(.vertical, 6).glass(12)
+            }
             section.frame(maxWidth: .infinity, maxHeight: .infinity)
             if !store.batchProgress.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(store.batchProgress).font(.footnote).lineLimit(2)
-                    ProgressView(value: store.batchFraction).tint(.flame)
+                    ProgressView(value: store.batchFraction == 0 ? nil : store.batchFraction).tint(.flame)
                 }.padding(.vertical, 6)
             }
             tabs
         }.padding(.horizontal, 18).frame(maxWidth: 760)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.night.ignoresSafeArea())
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .buttonStyle(.plain)
         .foregroundStyle(.white)
         .statusBarHidden()
@@ -852,6 +955,12 @@ struct Launcher: View {
         }
         .background(PickerAnchor(files: files))
         .environmentObject(files)
+        .task {
+            // Make the shared folder visible in Files before initial setup.
+            do { try await Task.detached(priority: .utility) { try LocalImports.prepare() }.value }
+            catch { store.importResult = "Could not create Imports. " + error.localizedDescription }
+        }
+        .sheet(item: $files.local) { request in LocalImportList(request: request) }
         .sheet(item: $panel) { item in
             switch item {
             case .settings: Preferences()
@@ -870,9 +979,13 @@ struct Launcher: View {
         .confirmationDialog("Set up Horizon 26.4", isPresented: $chooseResources, titleVisibility: .visible) {
             Button("Import ZIP") { selectResources(.zip) }
             Button("Open folder") { selectResources(.folder) }
+            Button("Local Imports") {
+                files.local = LocalRequest(title: "Game resources", sources: [.zip, .folder], multiple: false,
+                                           receive: importSelection)
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Select the 26.4 resources ZIP, or go inside the 26.4 folder and tap Open without selecting a file.")
+            Text(ready ? "Replace installed resources with a verified 26.4 ZIP or prepared folder. If Files won’t open it, use Local Imports." : "Choose the 26.4 ZIP or prepared folder. If Files won’t open it, use Local Imports.")
         }
         .onChange(of: client.rotationError) { _, failed in
             if failed {

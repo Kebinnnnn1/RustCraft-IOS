@@ -4,6 +4,11 @@ cd "$(dirname "$0")/../.."
 case "${1:-}" in
   check)
     plutil -lint mobile/ios/RustCraft/Info.plist
+    checks="$(mktemp -d)"
+    xcrun --sdk macosx swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" \
+      -sdk "$(xcrun --sdk macosx --show-sdk-path)" -parse-as-library \
+      mobile/ios/RustCraft/ImportFiles.swift mobile/tools/import_tests.swift -o "$checks/import-tests"
+    "$checks/import-tests"
     xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 \
       -target arm64-apple-ios17.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
       -import-objc-header mobile/Engine.h mobile/ios/RustCraft/*.swift
