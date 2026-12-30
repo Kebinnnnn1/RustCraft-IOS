@@ -258,7 +258,7 @@ struct PerformancePage: View {
                     }.font(.footnote.monospacedDigit())
                 }
                 Toggle("Adapt to device temperature", isOn: $adaptive)
-                Text("Reduces chunk work when warm. Limits gameplay to 30 FPS when hot and 20 FPS at critical temperature until the device cools.")
+                Text("When warm, reduces chunk work and caps 3D resolution at 85%. Serious heat limits it to 70% and 30 FPS. Critical heat limits it to 55% and 20 FPS. Menus stay sharp. Quality returns in stages as you cool down.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Toggle("Show gameplay diagnostics", isOn: $showStats)
                 if showStats { FrameReadout() }

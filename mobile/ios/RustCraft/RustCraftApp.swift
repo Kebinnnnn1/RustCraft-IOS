@@ -484,10 +484,11 @@ enum Panel: String, Identifiable {
 }
 
 enum ImportSource: String, Identifiable {
-    case zip, folder, modArchive
+    case zip, folder, modArchive, png
 
     var contentTypes: [UTType] {
         switch self {
+        case .png: return [.png]
         case .zip: return [.zip]
         case .folder: return [.folder]
         case .modArchive:
@@ -499,67 +500,91 @@ enum ImportSource: String, Identifiable {
     var id: String { rawValue }
 }
 
-// A reference shared by the delegate and onDismiss avoids reading a stale
-// SwiftUI selection when Files delivers a result during dismissal.
+// Present from the launcher's own window, including when hosted inside winit.
+// Consume selections in the delegate, independently of SwiftUI sheet dismissal.
 @MainActor
-final class PendingImport {
-    private var selection: (url: URL, source: ImportSource, scoped: Bool)?
+final class FilesPicker: NSObject, ObservableObject, UIDocumentPickerDelegate {
+    weak var anchor: UIView?
+    private weak var active: UIDocumentPickerViewController?
+    private var receive: (([URL]) -> Void)?
 
-    func receive(_ url: URL, source: ImportSource) {
-        guard selection == nil else { return }
-        let scoped = source == .folder && url.startAccessingSecurityScopedResource()
-        selection = (url, source, scoped)
+    func open(_ source: ImportSource, store: LibraryStore, multiple: Bool = false,
+              receive: @escaping ([URL]) -> Void) {
+        func present(_ retries: Int) {
+            guard let root = anchor?.window?.rootViewController else {
+                store.problem = "Could not open Files. Return to the launcher and try again."
+                return
+            }
+            var host = root
+            while let modal = host.presentedViewController {
+                if modal is UIAlertController || modal.isBeingDismissed {
+                    guard retries > 0 else { store.problem = "Close the dialog and try importing again."; return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { present(retries - 1) }
+                    return
+                }
+                host = modal
+            }
+            guard !(host is UIDocumentPickerViewController) else { return }
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: source.contentTypes, asCopy: false)
+            picker.allowsMultipleSelection = multiple
+            picker.modalPresentationStyle = .fullScreen
+            picker.delegate = self
+            self.receive = receive
+            active = picker
+            host.present(picker, animated: true)
+        }
+        DispatchQueue.main.async { present(10) }
     }
 
-    func take() -> (url: URL, source: ImportSource, scoped: Bool)? {
-        defer { selection = nil }
-        return selection
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard controller === active else { return }
+        let callback = receive
+        receive = nil
+        active = nil
+        // A small import may report success before UIKit can present an alert.
+        if controller.isBeingDismissed {
+            if controller.transitionCoordinator?.animate(alongsideTransition: nil, completion: { _ in
+                callback?(urls)
+            }) != true { callback?(urls) }
+        } else if controller.presentingViewController != nil {
+            controller.dismiss(animated: true) { callback?(urls) }
+        } else {
+            callback?(urls)
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        guard controller === active else { return }
+        receive = nil
+        active = nil
     }
 }
 
-struct ResourcePicker: UIViewControllerRepresentable {
-    let source: ImportSource
-    var multiple = false
-    let finish: ([URL]) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(finish) }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // Open batches in place so Files does not duplicate all archives up front.
-        let picker = UIDocumentPickerViewController(
-            forOpeningContentTypes: source.contentTypes,
-            asCopy: !multiple && source != .folder)
-        picker.allowsMultipleSelection = multiple
-        picker.delegate = context.coordinator
-        return picker
+struct PickerAnchor: UIViewRepresentable {
+    let files: FilesPicker
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        files.anchor = view
+        return view
     }
-
-    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        var finish: (([URL]) -> Void)?
-        init(_ finish: @escaping ([URL]) -> Void) { self.finish = finish }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            finish?(urls)
-            finish = nil
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            finish?([])
-            finish = nil
-        }
-    }
+    func updateUIView(_ view: UIView, context: Context) { files.anchor = view }
 }
 
 struct Launcher: View {
     @ObservedObject private var client = ClientOverlay.shared
     @State private var chooseResources = false
-    @State private var picker: ImportSource?
-    @State private var pendingImport = PendingImport()
+    @StateObject private var files = FilesPicker()
 
-    @MainActor private func importSelection() {
-        guard let (url, source, scoped) = pendingImport.take() else { return }
+    private func selectResources(_ source: ImportSource) {
+        files.open(source, store: store) { urls in
+            guard let url = urls.first else { store.problem = "Files returned no selection."; return }
+            importSelection(url, source: source)
+        }
+    }
+
+    @MainActor private func importSelection(_ url: URL, source: ImportSource) {
+        let scoped = url.startAccessingSecurityScopedResource()
         let archive = source == .zip
         let idle = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
@@ -577,8 +602,6 @@ struct Launcher: View {
             }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    // Delete only the temporary archive provided by asCopy.
-                    defer { if archive { try? FileManager.default.removeItem(at: url) } }
                     try Disk.installResources(url, zipped: archive, progress: progress)
                     guard Disk.hasClientResources else {
                         throw ImportFailure("The installed resources failed verification.")
@@ -827,6 +850,8 @@ struct Launcher: View {
                 }
             }
         }
+        .background(PickerAnchor(files: files))
+        .environmentObject(files)
         .sheet(item: $panel) { item in
             switch item {
             case .settings: Preferences()
@@ -843,18 +868,11 @@ struct Launcher: View {
         }
         .fullScreenCover(isPresented: $practice) { Practice() }
         .confirmationDialog("Set up Horizon 26.4", isPresented: $chooseResources, titleVisibility: .visible) {
-            Button("Import ZIP") { picker = .zip }
-            Button("Open folder") { picker = .folder }
+            Button("Import ZIP") { selectResources(.zip) }
+            Button("Open folder") { selectResources(.folder) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Select the 26.4 resources ZIP, or go inside the 26.4 folder and tap Open without selecting a file.")
-        }
-        .fullScreenCover(item: $picker, onDismiss: importSelection) { source in
-            ResourcePicker(source: source) { urls in
-                if let url = urls.first { pendingImport.receive(url, source: source) }
-                picker = nil
-            }
-            .ignoresSafeArea()
         }
         .onChange(of: client.rotationError) { _, failed in
             if failed {

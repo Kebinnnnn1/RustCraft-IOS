@@ -333,3 +333,44 @@ pub unsafe extern "C" fn rc_audio_stats(out: *mut f32) {
     let values = [0f32; 3];
     unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()); }
 }
+
+// Synchronous enumeration. Strings are borrowed only for the duration of emit.
+// Swift runs this on a worker and copies the rows before updating the UI.
+#[no_mangle]
+pub unsafe extern "C" fn rc_game_entries(
+    root: *const c_char,
+    servers: bool,
+    context: *mut std::ffi::c_void,
+    emit: extern "C" fn(*mut std::ffi::c_void, *const c_char, *const c_char, u16),
+) {
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    {
+        use horizon_game::ios_input::{list_worlds, servers_file};
+        use horizon_protocol::servers as saved;
+        use std::ffi::CString;
+        if root.is_null() { return; }
+        let Ok(path) = (unsafe { CStr::from_ptr(root) }).to_str() else { return };
+        let saves = Path::new(path).join("saves");
+        let row = |name: String, detail: String, port| {
+            let name = CString::new(name.replace('\0', "�")).unwrap_or_default();
+            let detail = CString::new(detail).unwrap_or_default();
+            emit(context, name.as_ptr(), detail.as_ptr(), port);
+        };
+        if servers {
+            let entries = {
+                let _guard = saved::lock();
+                saved::load(&servers_file(&saves))
+            };
+            for entry in entries {
+                if let Some((host, port)) = saved::parse_address(&entry.ip) {
+                    row(entry.name, host, port);
+                }
+            }
+        } else {
+            for world in list_worlds(&saves) {
+                row(world.name, world.folder, 0);
+            }
+        }
+    }
+    let _ = (root, servers, context, emit);
+}

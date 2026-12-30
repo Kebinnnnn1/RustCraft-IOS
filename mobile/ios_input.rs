@@ -660,7 +660,7 @@ pub(crate) fn observe_load(cpu: f32, fps: u32) {
         if remaining == 1 {
             let next = HEAT.get().saturating_sub(1).max(REQUESTED_HEAT.get());
             HEAT.set(next);
-            if next > REQUESTED_HEAT.get() { COOLING.set(90); }
+            if next > REQUESTED_HEAT.get() { COOLING.set(COOLING_FRAMES); }
         }
     }
 }
@@ -678,7 +678,7 @@ pub(crate) fn streaming_budget() -> (usize, u64) {
         3 => (12, 500),
         2 => (20, 750),
         _ if LOAD.with_borrow(|load| load.busy || load.gpu_busy) => (24, 850),
-        1 => (48, 1500),
+        1 => (32, 1100),
         _ => (64, 2000),
     };
     let recovery = LOAD.with_borrow(|load| load.recovery_frames);
@@ -708,6 +708,37 @@ thread_local! {
     static HEAT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+// Require sustained cooling before each step back up, even after a pause.
+const COOLING_FRAMES: u32 = 300;
+
+// A slower FPS target gives dynamic resolution more time per frame. Keep
+// those savings instead of spending them on extra pixels while hot.
+pub(crate) fn thermal_scale(scale: u32) -> u32 {
+    match HEAT.get() {
+        1 => scale.min(85),
+        2 => scale.min(70),
+        3 => scale.min(55),
+        _ => scale,
+    }
+}
+
+#[test]
+fn thermal_scale_preserves_lower_settings_and_recovers_in_steps() {
+    thermal(1);
+    assert_eq!(thermal_scale(100), 85);
+    assert_eq!(thermal_scale(60), 60);
+    thermal(3);
+    assert_eq!(thermal_scale(100), 55);
+    thermal(0);
+    for cap in [70, 85, 100] {
+        for _ in 0..COOLING_FRAMES { observe_load(5., 60); }
+        assert_eq!(thermal_scale(100), cap);
+    }
+    thermal(2);
+    thermal(4);
+    assert_eq!(thermal_scale(150), 150);
+}
+
 pub fn thermal(level: u32) {
     // UIKit sends 4 for opt-out, distinct from nominal while enabled.
     let requested = if level == 4 { 0 } else { level.min(3) };
@@ -716,7 +747,7 @@ pub fn thermal(level: u32) {
         HEAT.set(requested);
         COOLING.set(0);
     } else if COOLING.get() == 0 {
-        COOLING.set(90);
+        COOLING.set(COOLING_FRAMES);
     }
 }
 
@@ -732,7 +763,7 @@ pub(crate) fn frame_limit(limit: i32) -> i32 {
 fn thermal_caps_recover_and_never_raise_a_limit() {
     thermal(1);
     assert_eq!(frame_limit(60), 60);
-    assert_eq!(streaming_budget().0, 48);
+    assert_eq!(streaming_budget(), (32, 1100));
     thermal(2);
     assert_eq!(frame_limit(60), 30);
     assert_eq!(frame_limit(15), 15);
@@ -740,11 +771,11 @@ fn thermal_caps_recover_and_never_raise_a_limit() {
     assert_eq!(frame_limit(60), 20);
     assert_eq!(streaming_budget(), (12, 500));
     thermal(0);
-    for _ in 0..89 { observe_load(4., 60); }
+    for _ in 0..COOLING_FRAMES - 1 { observe_load(4., 60); }
     assert_eq!(frame_limit(60), 20);
     observe_load(4., 60);
     assert_eq!(frame_limit(60), 30);
-    for _ in 0..180 { observe_load(4., 60); }
+    for _ in 0..2 * COOLING_FRAMES { observe_load(4., 60); }
     assert_eq!(frame_limit(60), 60);
     assert_eq!(streaming_budget(), (64, 2000));
 }
@@ -1253,4 +1284,24 @@ fn renewed_heat_cancels_recovery_and_opt_out_is_immediate() {
     thermal(4);
     assert_eq!(frame_limit(60), 60);
     assert_eq!(streaming_budget(), (64, 2000));
+}
+
+#[cfg(target_os = "ios")]
+pub use crate::{multiplayer::servers_file, title::list_worlds};
+
+// UIKit sends text on press and a separate release without text.
+pub(crate) fn soft_return(text: Option<&str>, pressed: bool, repeat: bool) -> bool {
+    pressed && !repeat && matches!(text, Some("\n" | "\r" | "\r\n"))
+}
+
+#[test]
+fn return_only_fires_once_per_keyboard_press() {
+    for newline in ["\n", "\r", "\r\n"] {
+        assert!(soft_return(Some(newline), true, false));
+        assert!(!soft_return(Some(newline), false, false));
+        assert!(!soft_return(Some(newline), true, true));
+    }
+    for text in [None, Some(""), Some("/help"), Some("hi\nthere")] {
+        assert!(!soft_return(text, true, false));
+    }
 }

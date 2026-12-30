@@ -354,8 +354,40 @@ enum Disk {
     }
 }
 
+private final class GameRows {
+    struct Row {
+        let name: String
+        let detail: String
+        let port: UInt16
+    }
+    var rows: [Row] = []
+
+    static func read(servers: Bool) -> [Row] {
+        let sink = GameRows()
+        rc_game_entries(Disk.root.path, servers, Unmanaged.passUnretained(sink).toOpaque()) { raw, name, detail, port in
+            guard let raw, let name, let detail else { return }
+            let target = Unmanaged<GameRows>.fromOpaque(raw).takeUnretainedValue()
+            target.rows.append(Row(name: String(cString: name), detail: String(cString: detail), port: port))
+        }
+        return sink.rows
+    }
+}
+
 @MainActor
 final class LibraryStore: ObservableObject {
+    @Published private(set) var gameWorlds: [(name: String, folder: String)] = []
+    @Published private(set) var gameServers: [SavedServer] = []
+
+    func refreshGame(servers: Bool) async {
+        let rows = await Task.detached(priority: .userInitiated) { GameRows.read(servers: servers) }.value
+        guard !Task.isCancelled else { return }
+        if servers {
+            gameServers = rows.map { SavedServer(name: $0.name, host: $0.detail, port: $0.port) }
+        } else {
+            gameWorlds = rows.map { ($0.name, $0.detail) }
+        }
+    }
+
     @Published var items: [LocalItem] = []
     @Published var servers: [SavedServer] = []
     @Published var busy = false
@@ -421,7 +453,7 @@ final class LibraryStore: ObservableObject {
             let item = try await Task.detached(priority: .userInitiated) { try Disk.add(url, kind: kind) }.value
             items.insert(item, at: 0)
             if kind == .mod { problem = "Installed \(item.name). Close RustCraft and reopen it to load the mod." }
-            if kind == .skin { selectedSkin = item.id.uuidString }
+            if kind == .skin { selectedSkin = item.id.uuidString; problem = "Imported and selected " + item.name }
         } catch { problem = error.localizedDescription }
     }
     func addPacks(_ urls: [URL], kind: ContentKind, storedName: String? = nil) async {
@@ -478,6 +510,7 @@ final class LibraryStore: ObservableObject {
         defer { busy = false }
         do {
             try await Task.detached(priority: .userInitiated) { try Disk.installWorld(item) }.value
+            await refreshGame(servers: false)
             problem = "Open Play → Singleplayer to find your world. Progress is saved separately from this import."
         } catch { problem = error.localizedDescription }
     }
@@ -548,11 +581,6 @@ struct ModReport {
     }
 }
 
-private final class PackSelection {
-    var kind: ContentKind = .pack
-    var urls: [URL] = []
-}
-
 struct FilesPage: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var expanded: ContentKind?
@@ -560,44 +588,41 @@ struct FilesPage: View {
     @State private var showingReport = false
     let worlds: Bool
     @EnvironmentObject private var store: LibraryStore
-    @State private var kind: ContentKind = .world
-    @State private var picking = false
-    @State private var modPicker: ImportSource?
-    @State private var packPicker: ImportSource?
-    @State private var batch = PackSelection()
-    @State private var pendingMod = PendingImport()
+    @EnvironmentObject private var files: FilesPicker
+    @State private var localFiles: [URL] = []
     @State private var removing: LocalItem?
     private var entries: [LocalItem] { store.items.filter { ($0.kind == .world) == worlds } }
-    private func pick(_ type: ContentKind) {
-        kind = type
-        picking = true
-    }
-
-    @MainActor private func importMod() {
-        guard let (url, source, scoped) = pendingMod.take() else { return }
-        expanded = .mod
-        Task {
-            defer {
-                if scoped { url.stopAccessingSecurityScopedResource() }
-                if source == .modArchive { try? FileManager.default.removeItem(at: url) }
-            }
-            await store.add(url, kind: .mod)
+    private func pick(_ type: ContentKind, _ source: ImportSource = .folder) {
+        files.open(source, store: store, multiple: type.packDirectory != nil) { urls in
+            importFiles(urls, type)
         }
     }
 
-    private func choosePacks(_ type: ContentKind, _ source: ImportSource) {
-        batch.kind = type
-        batch.urls = []
-        packPicker = source
+    private func importFiles(_ urls: [URL], _ type: ContentKind) {
+        guard let first = urls.first else { store.problem = "Files returned no selection."; return }
+        expanded = type
+        Task {
+            if type.packDirectory != nil { await store.addPacks(urls, kind: type) }
+            else { await store.add(first, kind: type) }
+        }
     }
 
-    private func importPacks() {
-        let urls = batch.urls
-        let type = batch.kind
-        batch.urls = []
-        guard !urls.isEmpty else { return }
-        expanded = type
-        Task { await store.addPacks(urls, kind: type) }
+    private func scanImports() async {
+        do {
+            localFiles = try await Task.detached(priority: .utility) {
+                let folder = URL.documentsDirectory.appendingPathComponent("Imports", isDirectory: true)
+                let fm = FileManager.default
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                    throw ImportFailure("Imports cannot be a linked folder.")
+                }
+                return try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
+                                                  options: .skipsHiddenFiles).filter {
+                    let info = try $0.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    return info.isRegularFile == true && info.isSymbolicLink != true
+                }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            }.value
+        } catch { store.problem = error.localizedDescription }
     }
 
     private var importBadge: some View {
@@ -609,15 +634,15 @@ struct FilesPage: View {
 
     @ViewBuilder private func importButton(_ type: ContentKind) -> some View {
         if type == .skin {
-            Button { pick(.skin) } label: { importBadge }
+            Button { pick(.skin, .png) } label: { importBadge }
         } else {
             Menu {
                 if type == .mod {
-                    Button("Horizon mod (.hmod or ZIP)") { modPicker = .modArchive }
-                    Button("Horizon mod folder") { modPicker = .folder }
+                    Button("Horizon mod (.hmod or ZIP)") { pick(.mod, .modArchive) }
+                    Button("Horizon mod folder") { pick(.mod) }
                 } else {
-                    Button("Select ZIP files") { choosePacks(type, .zip) }
-                    Button("Choose folders") { choosePacks(type, .folder) }
+                    Button("Select ZIP files") { pick(type, .zip) }
+                    Button("Choose folders") { pick(type, .folder) }
                 }
             } label: { importBadge }
         }
@@ -649,6 +674,17 @@ struct FilesPage: View {
         if open {
             Text(hint).font(.footnote).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
+            let extensions = type == .skin ? ["png"] : type == .mod ? ["hmod", "zip"] : ["zip"]
+            let matches = localFiles.filter { extensions.contains($0.pathExtension.lowercased()) }
+            Text("Files stuck? Copy files to On My iPhone → RustCraft → Imports, then scan below.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button("Scan local imports") { Task { await scanImports() } }
+            if type.packDirectory != nil && matches.count > 1 {
+                Button("Import all local ZIPs") { importFiles(matches, type) }.disabled(store.busy)
+            }
+            ForEach(matches, id: \.self) { url in
+                Button("Import " + url.lastPathComponent) { importFiles([url], type) }.disabled(store.busy)
+            }
             itemRows(items)
         }
     }
@@ -720,13 +756,13 @@ struct FilesPage: View {
                 category("Shaders", .shader, "Choose ZIPs or folders containing shaders/. Enable them in Options → Horizon Settings → Shader Packs.")
                 category("Skins", .skin, "Import a 64 × 64 or 64 × 32 PNG to use with your profile.")
             }.padding(.vertical, 12)
-        }.task { report = await Task.detached(priority: .utility) { ModReport.read() }.value }
+        }.task { await scanImports(); report = await Task.detached(priority: .utility) { ModReport.read() }.value }
     }
 
     var body: some View {
         Group {
             if worlds {
-                FileList(title: "Local worlds", empty: entries.isEmpty,
+                FileList(title: "Local worlds", empty: entries.isEmpty && store.gameWorlds.isEmpty,
                          message: "Import a copy of a PC world folder containing level.dat. The original is unchanged.",
                          icon: "mountain.2") {
                     if store.busy { ProgressView() }
@@ -735,7 +771,16 @@ struct FilesPage: View {
                             Label("Import world", systemImage: "folder.badge.plus")
                         }.frame(minHeight: 44)
                     }
-                } rows: { itemRows(entries) }
+                } rows: {
+                    ForEach(store.gameWorlds, id: \.folder) { world in
+                        Label(world.name.isEmpty ? world.folder : world.name, systemImage: "globe")
+                            .frame(maxWidth: .infinity, alignment: .leading).padding()
+                            .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    itemRows(entries.filter { item in
+                        !store.gameWorlds.contains { $0.folder == item.id.uuidString }
+                    })
+                }.task { await store.refreshGame(servers: false) }
             } else { library }
         }
         .sheet(isPresented: $showingReport) {
@@ -755,27 +800,6 @@ struct FilesPage: View {
                         ShareLink(item: report.details(entries))
                     }
                 }
-            }
-        }
-        .fullScreenCover(item: $packPicker, onDismiss: importPacks) { source in
-            ResourcePicker(source: source, multiple: true) { urls in
-                batch.urls = urls
-                packPicker = nil
-            }.ignoresSafeArea()
-        }
-        .fullScreenCover(item: $modPicker, onDismiss: importMod) { source in
-            ResourcePicker(source: source) { urls in
-                if let url = urls.first { pendingMod.receive(url, source: source) }
-                modPicker = nil
-            }.ignoresSafeArea()
-        }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [kind == .skin ? .png : .folder]) { result in
-            switch result {
-            case .success(let url):
-                let selected = kind
-                expanded = selected
-                Task { await store.add(url, kind: selected) }
-            case .failure(let error): store.problem = error.localizedDescription
             }
         }
         .alert("Remove local copy?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),

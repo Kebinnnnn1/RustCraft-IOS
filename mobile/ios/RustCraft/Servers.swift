@@ -50,13 +50,17 @@ struct ServersPage: View {
     let add: () -> Void
     @State private var removing: SavedServer?
     var body: some View {
-        FileList(title: "Saved servers", empty: store.servers.isEmpty,
+        FileList(title: "Saved servers", empty: store.gameServers.isEmpty && store.servers.isEmpty,
                  message: "Add a PC or LAN server to check its protocol and player count. Joining and LAN hosting are still in development.",
                  icon: "network") {
             Button(action: add) { Label("Add server", systemImage: "plus").frame(minHeight: 44) }
         } rows: {
-            ForEach(store.servers) { server in ServerRow(server: server) { removing = server } }
+            ForEach(store.gameServers) { server in ServerRow(server: server, remove: nil) }
+            ForEach(store.servers.filter { bookmark in
+                !store.gameServers.contains { $0.port == bookmark.port && $0.host.lowercased() == bookmark.host.lowercased() }
+            }) { server in ServerRow(server: server) { removing = server } }
         }
+        .task { await store.refreshGame(servers: true) }
         .alert("Remove server?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                presenting: removing) { server in
             Button("Remove", role: .destructive) { store.save(store.servers.filter { $0.id != server.id }) }
@@ -67,7 +71,7 @@ struct ServersPage: View {
 
 struct ServerRow: View {
     let server: SavedServer
-    let remove: () -> Void
+    let remove: (() -> Void)?
     @StateObject private var probe = ServerProbe()
     var body: some View {
         HStack(spacing: 10) {
@@ -82,8 +86,10 @@ struct ServerRow: View {
                 Label(probe.running ? "Checking" : "Check", systemImage: "arrow.clockwise")
                     .font(.subheadline.bold()).frame(minHeight: 44)
             }.disabled(probe.running)
-            Button(action: remove) { Image(systemName: "trash").frame(width: 44, height: 44) }
+            if let remove {
+                Button(action: remove) { Image(systemName: "trash").frame(width: 44, height: 44) }
                 .accessibilityLabel("Remove \(server.name)")
+            } else { Text("Horizon").font(.caption).padding(.trailing, 8) }
         }.padding(.leading, 12).padding(.vertical, 6)
             .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
             .onDisappear { probe.cancel() }

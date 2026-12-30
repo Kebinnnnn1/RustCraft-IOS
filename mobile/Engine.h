@@ -1,6 +1,7 @@
 #pragma once
 #include "RustCraft.h"
 #include <stdbool.h>
+void rc_game_entries(const char *root, bool servers, void *context, void (*emit)(void *, const char *, const char *, uint16_t));
 int32_t rc_protocol_version(void);
 int32_t rc_world_version(void);
 // 0 menu, 1 playing, 2 flying, 3 launcher, 4 first frame, 5 title ready, 6 landscape ready, 7 launcher rotation ready, 8 return to launcher.
