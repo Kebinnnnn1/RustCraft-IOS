@@ -89,6 +89,8 @@ struct Preferences: View {
     @AppStorage("buttonScale") private var scale = 1.0
     @AppStorage("leftHand") private var leftHand = false
     @AppStorage("invertY") private var invert = false
+    @AppStorage("directTarget") private var direct = false
+    @AppStorage("useJoystick") private var joystick = false
     @AppStorage("interactionMode") private var interaction: InteractionMode = .hybrid
     var body: some View {
         NavigationStack {
@@ -101,7 +103,15 @@ struct Preferences: View {
                     Toggle("Smooth camera turns", isOn: $smoothLook)
                     Text("Spreads some motion over the next frame. Leave off for immediate response.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Joystick", isOn: $joystick)
                     InteractionPicker(mode: $interaction)
+                    if interaction != .buttons {
+                        Picker("Targeting", selection: $direct) {
+                            Text("Crosshair").tag(false)
+                            Text("Direct touch").tag(true)
+                        }.pickerStyle(.segmented)
+                        Text("Direct touch targets where you tap in first person. Buttons and projectile aim use the crosshair.").font(.caption)
+                    }
                     Text(interaction.hint)
                     Text("In Edit layout, drag to move, pinch to resize, or tap a button for Normal or Toggle mode. Use + to add a hotkey. Sneak defaults to Toggle and Descend to Normal.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -112,7 +122,7 @@ struct Preferences: View {
                         smoothLook = false
                         layout = Data()
                         sensitivity = 1; opacity = 0.78; scale = 1
-                        leftHand = false; invert = false; interaction = .hybrid
+                        leftHand = false; invert = false; interaction = .hybrid; direct = false; joystick = false
                     }
                 }
                 Section("Engine") {
@@ -294,7 +304,7 @@ struct FrameReadout: View {
     var body: some View {
         DiagnosticsPanel()
             .frame(maxWidth: 320)
-            .frame(height: 68)
+            .frame(height: 116)
             .allowsHitTesting(false)
     }
 }
@@ -316,7 +326,7 @@ private final class DiagnosticsView: UIView {
         layer.cornerRadius = 6
         label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         label.textColor = .white
-        label.numberOfLines = 4
+        label.numberOfLines = 8
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
     }
@@ -384,8 +394,20 @@ private final class DiagnosticsView: UIView {
         audio.withUnsafeMutableBufferPointer { rc_audio_stats($0.baseAddress) }
         let first = audio[1] > 0 ? String(format: "%.1f ms", audio[1]) : "—"
         let gpu = d[4] < 0 ? "—" : String(format: "%.1f", d[4])
+        var timing = [Float](repeating: 0, count: 24)
+        timing.withUnsafeMutableBufferPointer { rc_pacing_stats($0.baseAddress) }
+        let rare = timing[0] > 0 ? String(format: "%.0f", timing[0]) : "—"
+        let bars = Array(" ▁▂▃▄▅▆▇█")
+        let trace = String(timing[5..<20].map { bars[Int(min(8, max(0, $0 / 5)).rounded())] })
         let low = d[9] < 100 ? "—" : String(format: "%.0f", d[2])
-        return String(format: "%.0f FPS · %.0f avg · 1%% low %@", d[0], d[1], low)
+        let summary = String(format: "%.0f FPS · %.0f avg · 1%% low %@", d[0], d[1], low)
+            + " · 0.1% low \(rare)"
+            + String(format: "\n%@ · ≈%.0f missed", trace, timing[1])
+            + (timing[4] > 0 ? String(format: " · Look %.1f ms", timing[4]) : "")
+            + String(format: "\nSlowest frame · %.1f ms wait · %.0f queued", timing[3], timing[2])
+        let metal = String(format: "\nMetal peak · acquire %.2f · present %.2f ms", timing[20], timing[21])
+            + String(format: "\nMesh · %.0f reused · %.0f growth requests", timing[22], timing[23])
+        return summary + metal
             + String(format: "\nCPU %.1f · GPU %@ ms · %.0f×%.0f", d[3], gpu, d[5], d[6])
             + String(format: "\n%.0f chunks · %.0f queued · %@", d[7], d[8], memory)
             + String(format: "\nAudio %.0f workers · first %@ · %.0f refused", audio[0], first, audio[2])

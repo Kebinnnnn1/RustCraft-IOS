@@ -18,10 +18,16 @@ pub enum Event {
 #[derive(Default)]
 struct State {
     callback: Option<Overlay>,
+    want_prompt: bool,
+    prompt: bool,
+    last_prompt: Option<std::time::Instant>,
     view: Option<(usize, bool)>,
     shortcuts: [u8; 16],
     smooth: bool,
     carry: (f64, f64),
+    look_start: Option<std::time::Instant>,
+    taps: std::collections::VecDeque<Option<[f64; 2]>>,
+    hold_point: Option<[f64; 2]>,
     held: u32,
     delivered: u32,
     context_action: u32,
@@ -52,10 +58,12 @@ pub(crate) struct Performance {
 // Startup and Swift UI callbacks both run on the event loop thread. Keep
 // settings independent of transient input so a focus reset cannot drop them.
 thread_local! {
+    static PHONE_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PROFILE: std::cell::Cell<Option<Performance>> = const { std::cell::Cell::new(None) };
 }
 
 pub fn configure(scale: u32, fps: u32, chunks: u32, textures: u32, particles: u32, dynamic: bool) {
+    PHONE_GRID.set(scale != 0);
     RESTORE.set(false);
     PROFILE.set(Some(Performance {
         scale: if scale == 0 { 0 } else { scale.clamp(50, 100) },
@@ -85,7 +93,10 @@ impl State {
 
     fn reset(&mut self) {
         self.carry = (0., 0.);
+        self.look_start = None;
         self.queue.clear();
+        self.taps.clear();
+        self.hold_point = None;
         self.held = 0;
         self.context_action = 0;
         self.action_slot = None;
@@ -160,6 +171,7 @@ pub(crate) fn show_launcher(view: *mut c_void) {
 
 pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
     STATE.with_borrow_mut(|s| {
+        if kind == 11 { s.want_prompt = mask != 0; return; }
         if kind == 8 {
             if let Some(binding) = s.shortcuts.get_mut(mask as usize) {
                 *binding = x as u8;
@@ -182,9 +194,18 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
             return;
         }
         match (kind, s.view.map(|v| v.1)) {
+            (9 | 10, Some(true)) => {
+                let point = (mask != 0).then_some([x.clamp(0., 1.), y.clamp(0., 1.)]);
+                if kind == 10 {
+                    s.hold_point = point;
+                } else if s.taps.len() < 4 {
+                    s.taps.push_back(point);
+                }
+            }
             (0, Some(true)) => {
                 s.buttons(mask & (0xffff_09bf | CONTEXT));
                 if x != 0.0 || y != 0.0 {
+                    s.look_start.get_or_insert_with(std::time::Instant::now);
                     // Horizon consumes relative motion once per frame. Never
                     // combine across a button, click or other ordered event.
                     if let Some(Event::Look(dx, dy)) = s.queue.last_mut() {
@@ -312,11 +333,12 @@ pub(crate) fn drain_items(
         s.action_slot = (previous & (USE | ATTACK) != 0).then_some(selected);
         s.delivered = previous;
         if playing && s.smooth {
-            // Defer a quarter of the last uninterrupted motion to the next
+            // Bound smoothing delay on slower frames. Carry only to the next
             // frame. Flush before ordered actions, never across a reset.
             let (dx, dy) = std::mem::take(&mut s.carry);
             if let Some(Event::Look(x, y)) = s.queue.last_mut() {
-                let tail = (*x * 0.25, *y * 0.25);
+                let weight = FRAMES.with_borrow(|f| smoothing_weight(f.times.back().copied()));
+                let tail = (*x * weight, *y * weight);
                 *x -= tail.0;
                 *y -= tail.1;
                 s.carry = tail;
@@ -477,6 +499,10 @@ mod tests {
 #[derive(Default)]
 struct Frames {
     times: std::collections::VecDeque<f32>,
+    pacing: std::collections::VecDeque<(f32, usize, f32)>,
+    target: u32,
+    wait: f32,
+    look_ms: f32,
     latest: [f32; 10],
 }
 
@@ -486,6 +512,7 @@ thread_local! {
 }
 
 pub fn disable_profile() {
+    PHONE_GRID.set(false);
     PROFILE.set(None);
     RESTORE.set(running());
 }
@@ -494,12 +521,71 @@ pub(crate) fn take_restore() -> bool { RESTORE.replace(false) }
 
 pub(crate) fn record_frame(ms: f32, cpu: f32, gpu: Option<f32>, size: [u32; 2], chunks: usize, pending: usize) {
     if !ms.is_finite() || ms <= 0.0 { return; }
+    let look = STATE.with_borrow_mut(|s| s.look_start.take());
     FRAMES.with_borrow_mut(|f| {
+        f.look_ms = look.map_or(0., |start| start.elapsed().as_secs_f32() * 1000.);
         if f.times.len() == 300 { f.times.pop_front(); }
         f.times.push_back(ms);
+        if f.pacing.len() == 1000 { f.pacing.pop_front(); }
+        let wait = f.wait;
+        f.pacing.push_back((ms, pending, wait));
         f.latest = [1000.0 / ms, 0., 0., cpu, gpu.unwrap_or(-1.), size[0] as f32,
                     size[1] as f32, chunks as f32, pending as f32, f.times.len() as f32];
     });
+}
+
+pub(crate) fn frame_context(target: u32, wait: f32) {
+    FRAMES.with_borrow_mut(|f| {
+        let target = frame_limit(target.clamp(20, 120) as i32) as u32;
+        if target != f.target {
+            f.pacing.clear();
+            f.times.clear();
+            f.target = target;
+        }
+        f.wait = wait;
+    });
+}
+
+// Read once per HUD refresh. These intervals are between rendered frames,
+// not hardware display timestamps. Count estimated lost target slots.
+pub fn pacing_stats() -> [f32; 24] {
+    FRAMES.with_borrow(|f| {
+        let mut out = [0.; 24];
+        let slot = 1000. / f.target.max(1) as f32;
+        let mut peak = 0.;
+        for &(ms, queued, wait) in &f.pacing {
+            out[1] += ((ms / slot).round() - 1.).max(0.);
+            if ms > peak {
+                peak = ms;
+                out[2] = queued as f32;
+                out[3] = wait;
+            }
+        }
+        if f.pacing.len() == 1000 { out[0] = 1000. / peak; }
+        out[4] = f.look_ms;
+        #[cfg(target_os = "ios")]
+        out[20..].copy_from_slice(&horizon_client_render::gfx::phone_trace::read());
+        // Fifteen peak intervals over the most recent 60 frames.
+        for (i, &(ms, _, _)) in f.pacing.iter().rev().take(60).enumerate() {
+            let bar = &mut out[19 - i / 4];
+            *bar = ms.max(*bar);
+        }
+        out
+    })
+}
+
+#[test]
+fn pacing_tracks_peak_context_expiry_and_target_changes() {
+    frame_context(60, 2.);
+    record_frame(50., 4., None, [800,600], 21, 7);
+    assert_eq!(&pacing_stats()[..4], &[0., 2., 7., 2.]);
+    assert_eq!(pacing_stats()[19], 50.);
+    for _ in 0..999 { record_frame(16., 4., None, [800,600], 21, 0); }
+    assert_eq!(pacing_stats()[0], 20.);
+    record_frame(16., 4., None, [800,600], 21, 0);
+    assert_eq!(pacing_stats()[1], 0.);
+    frame_context(30, 1.);
+    assert_eq!(pacing_stats(), [0.; 24]);
 }
 
 pub fn diagnostics() -> [f32; 10] {
@@ -544,6 +630,8 @@ fn disabled_profile_cancels_queued_settings() {
 // alternating between budgets every other frame.
 #[derive(Default)]
 struct Load {
+    gpu_ms: f32,
+    gpu_busy: bool,
     cpu_ms: f32,
     busy: bool,
     recovery_frames: u16,
@@ -566,6 +654,15 @@ thread_local! {
 
 pub(crate) fn observe_load(cpu: f32, fps: u32) {
     LOAD.with_borrow_mut(|load| load.observe(cpu, fps));
+    let remaining = COOLING.get();
+    if remaining > 0 {
+        COOLING.set(remaining - 1);
+        if remaining == 1 {
+            let next = HEAT.get().saturating_sub(1).max(REQUESTED_HEAT.get());
+            HEAT.set(next);
+            if next > REQUESTED_HEAT.get() { COOLING.set(90); }
+        }
+    }
 }
 
 // Recover over presented gameplay frames so a trip to the background
@@ -580,7 +677,7 @@ pub(crate) fn streaming_budget() -> (usize, u64) {
     let (sections, micros) = match HEAT.get() {
         3 => (12, 500),
         2 => (20, 750),
-        _ if LOAD.with_borrow(|load| load.busy) => (24, 850),
+        _ if LOAD.with_borrow(|load| load.busy || load.gpu_busy) => (24, 850),
         1 => (48, 1500),
         _ => (64, 2000),
     };
@@ -606,11 +703,21 @@ fn streaming_recovers_without_reacting_to_one_hitch() {
 }
 
 thread_local! {
+    static REQUESTED_HEAT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static COOLING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static HEAT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 pub fn thermal(level: u32) {
-    HEAT.set(level.min(3));
+    // UIKit sends 4 for opt-out, distinct from nominal while enabled.
+    let requested = if level == 4 { 0 } else { level.min(3) };
+    REQUESTED_HEAT.set(requested);
+    if level == 4 || requested >= HEAT.get() {
+        HEAT.set(requested);
+        COOLING.set(0);
+    } else if COOLING.get() == 0 {
+        COOLING.set(90);
+    }
 }
 
 pub(crate) fn frame_limit(limit: i32) -> i32 {
@@ -633,6 +740,11 @@ fn thermal_caps_recover_and_never_raise_a_limit() {
     assert_eq!(frame_limit(60), 20);
     assert_eq!(streaming_budget(), (12, 500));
     thermal(0);
+    for _ in 0..89 { observe_load(4., 60); }
+    assert_eq!(frame_limit(60), 20);
+    observe_load(4., 60);
+    assert_eq!(frame_limit(60), 30);
+    for _ in 0..180 { observe_load(4., 60); }
     assert_eq!(frame_limit(60), 60);
     assert_eq!(streaming_budget(), (64, 2000));
 }
@@ -660,7 +772,7 @@ fn device_caps_combine_with_heat_without_overriding_it() {
     assert_eq!(streaming_budget().0, 48);
     thermal(3);
     assert_eq!(streaming_budget().0, 12);
-    thermal(0);
+    thermal(4);
     assert_eq!(streaming_budget().0, 48);
     device_memory(8192);
     assert_eq!(streaming_budget().0, 64);
@@ -720,7 +832,7 @@ fn cpu_load_tracks_the_thermal_frame_interval() {
     thermal(2);
     for _ in 0..60 { observe_load(19., 60); }
     assert!(!LOAD.with_borrow(|load| load.busy));
-    thermal(0);
+    thermal(4);
     for _ in 0..60 { observe_load(19., 60); }
     assert!(LOAD.with_borrow(|load| load.busy));
 }
@@ -760,6 +872,7 @@ thread_local! {
 pub(crate) fn set_inactive(value: bool) {
     if value && !INACTIVE.get() {
         STATE.with_borrow_mut(State::reset);
+        FRAMES.with_borrow_mut(|f| *f = Frames::default());
     }
     INACTIVE.set(value);
 }
@@ -931,4 +1044,213 @@ fn context_press_and_release_inside_one_frame_stay_ordered() {
     assert_eq!(drain_items(v, true, false, 0, || true),
         [Event::Buttons(0, USE), Event::Buttons(USE, 0)]);
     assert!(!touch_holds("key.use"));
+}
+
+// Positions use normalized screen coordinates, independent of render scale.
+// Queue each tap separately so two fingers cannot redirect the same tick.
+thread_local! {
+    static PICK_RAY: std::cell::Cell<Option<[f64; 3]>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) struct PickScope(Option<[f64; 3]>);
+
+impl Drop for PickScope {
+    fn drop(&mut self) {
+        PICK_RAY.set(self.0);
+    }
+}
+
+pub(crate) fn scope(ray: Option<[f64; 3]>) -> PickScope {
+    PickScope(PICK_RAY.replace(ray))
+}
+
+pub(crate) fn pick_ray() -> Option<[f64; 3]> { PICK_RAY.get() }
+
+pub(crate) fn screen_ray(
+    point: [f64; 2], yaw: f32, pitch: f32, vertical_fov: f32, aspect: f64,
+) -> Option<[f64; 3]> {
+    if !aspect.is_finite() || aspect <= 0. || !(0.01..179.99).contains(&vertical_fov) {
+        return None;
+    }
+    let scale = (f64::from(vertical_fov).to_radians() * 0.5).tan();
+    let x = (2. * point[0] - 1.) * scale * aspect;
+    let y = (1. - 2. * point[1]) * scale;
+    let (sy, cy) = f64::from(yaw).to_radians().sin_cos();
+    let (sp, cp) = f64::from(pitch).to_radians().sin_cos();
+    let norm = (1. + x*x + y*y).sqrt();
+    let z = cp + y * sp;
+    Some([(-sy*z - cy*x)/norm, (y*cp - sp)/norm, (cy*z - sy*x)/norm])
+}
+
+pub(crate) fn hold_point() -> Option<[f64; 2]> {
+    STATE.with_borrow(|s| s.hold_point)
+}
+
+pub(crate) fn next_target(ready: bool, slot: usize) -> (bool, Option<[f64; 2]>) {
+    STATE.with_borrow_mut(|s| {
+        if !ready || s.view.is_none_or(|v| !v.1) {
+            s.taps.clear();
+            s.hold_point = None;
+            return (false, None);
+        }
+        if let Some(point) = s.taps.pop_front() {
+            return (true, point);
+        }
+        (false, if s.action_slot == Some(slot) { s.hold_point } else { None })
+    })
+}
+
+#[test]
+fn direct_pick_is_normalized_and_scoped() {
+    let center = screen_ray([0.5, 0.5], 0., 0., 90., 2.).unwrap();
+    assert_eq!(center, [0., 0., 1.]);
+    let ray = screen_ray([1., 0.], 0., 0., 90., 2.).unwrap();
+    assert!((ray[0] / ray[2] + 2.).abs() < 1e-6);
+    assert!((ray[1] / ray[2] - 1.).abs() < 1e-6);
+    assert!((ray.iter().map(|x| x*x).sum::<f64>() - 1.).abs() < 1e-6);
+    assert!(screen_ray([0.,0.], 0.,0.,90.,f64::INFINITY).is_none());
+    { let _guard = scope(Some(ray)); assert_eq!(pick_ray(), Some(ray)); }
+    assert_eq!(pick_ray(), None);
+}
+
+#[test]
+fn touch_targets_keep_order_and_reset_on_menu() {
+    let v = std::ptr::null_mut();
+    drain(v, true);
+    submit(9, 1, 0.7, 0.4);
+    submit(9, 0, 0., 0.);
+    assert_eq!(next_target(true, 0), (true, Some([0.7, 0.4])));
+    assert_eq!(next_target(true, 0), (true, None));
+    submit(10, 1, 0.3, 0.5);
+    submit(0, CONTEXT, 0., 0.);
+    drain(v, true);
+    assert_eq!(next_target(true, 0), (false, Some([0.3, 0.5])));
+    submit(9, 1, 1., 1.);
+    drain(v, false);
+    assert_eq!(hold_point(), None);
+    assert_eq!(next_target(true, 0), (false, None));
+}
+
+pub(crate) fn update_prompt(playing: bool, check: impl FnOnce() -> bool) {
+    let wanted = playing && STATE.with_borrow(|s| s.want_prompt);
+    if wanted && STATE.with_borrow(|s| s.last_prompt.is_some_and(|t| t.elapsed().as_millis() < 150)) {
+        return;
+    }
+    let show = wanted && check();
+    let notify = STATE.with_borrow_mut(|s| {
+        s.last_prompt = wanted.then(std::time::Instant::now);
+        if std::mem::replace(&mut s.prompt, show) != show { s.callback } else { None }
+    });
+    if let Some(callback) = notify {
+        callback(std::ptr::null_mut(), if show { 9 } else { 10 });
+    }
+}
+
+#[test]
+fn prompt_only_checks_in_touch_play_and_throttles() {
+    update_prompt(true, || panic!("disabled"));
+    submit(11, 1, 0., 0.);
+    update_prompt(true, || true);
+    assert!(STATE.with_borrow(|s| s.prompt));
+    update_prompt(true, || panic!("too soon"));
+    update_prompt(false, || panic!("menu"));
+    assert!(!STATE.with_borrow(|s| s.prompt));
+    submit(11, 0, 0., 0.);
+}
+
+// Keep Horizon's selected limiter when the launcher is off or set to Default.
+pub(crate) fn grid_pacing(vsync: bool) -> bool {
+    (vsync && PHONE_GRID.get()) || frame_limit(60) < 60
+}
+
+#[test]
+fn grid_pacing_follows_active_profile_and_vsync() {
+    configure(80, 60, 8, 128, 1, true);
+    let _ = take_profile();
+    assert!(grid_pacing(true));
+    assert!(!grid_pacing(false));
+    configure(0, 60, 8, 128, 1, true);
+    assert!(!grid_pacing(true));
+    configure(80, 60, 8, 128, 1, true);
+    disable_profile();
+    assert!(!grid_pacing(true));
+}
+
+// Compare CPU and GPU independently. Adding them would double-count overlap.
+pub(crate) fn observe_gpu(sample: Option<f32>, fps: u32) {
+    LOAD.with_borrow_mut(|load| {
+        let slot = 1000. / frame_limit(fps.clamp(20, 120) as i32) as f32;
+        let ms = sample.filter(|v| v.is_finite() && *v >= 0.).unwrap_or(0.);
+        load.gpu_ms += (ms.min(slot * 2.) - load.gpu_ms) / 12.;
+        if load.gpu_ms > slot * 0.9 { load.gpu_busy = true; }
+        if load.gpu_ms < slot * 0.72 { load.gpu_busy = false; }
+    });
+}
+
+#[test]
+fn gpu_pressure_defers_streaming_without_stalling_or_summing_cpu() {
+    for _ in 0..60 {
+        observe_load(10., 60);
+        observe_gpu(Some(11.), 60);
+    }
+    assert_eq!(streaming_budget(), (64, 2000));
+    observe_gpu(Some(70.), 60);
+    assert_eq!(streaming_budget(), (64, 2000));
+    for _ in 0..60 { observe_gpu(Some(16.), 60); }
+    assert_eq!(streaming_budget(), (24, 850));
+    observe_gpu(None, 60);
+    assert_eq!(streaming_budget(), (24, 850));
+    for _ in 0..40 { observe_gpu(None, 60); }
+    assert_eq!(streaming_budget(), (64, 2000));
+}
+
+// A UIKit callback during dispatch may have populated the next batch.
+pub(crate) fn recycle_events(mut batch: Vec<Event>) {
+    if batch.capacity() == 0 || batch.capacity() > 512 { return; }
+    batch.clear();
+    STATE.with_borrow_mut(|s| {
+        if s.queue.is_empty() && batch.capacity() > s.queue.capacity() {
+            s.queue = batch;
+        }
+    });
+}
+
+#[test]
+fn recycling_reuses_camera_storage_without_erasing_reentrant_input() {
+    let v = std::ptr::null_mut();
+    let batch = drain(v, true);
+    let ptr = batch.as_ptr();
+    recycle_events(batch);
+    submit(0, 0, 3., 2.);
+    let next = drain(v, true);
+    assert_eq!(ptr, next.as_ptr());
+    submit(0, 0, 4., 5.);
+    recycle_events(next);
+    assert_eq!(drain(v, true), [Event::Look(4., 5.)]);
+}
+
+fn smoothing_weight(previous_ms: Option<f32>) -> f64 {
+    let ms = f64::from(previous_ms.unwrap_or(0.));
+    if ms > 50. { return 0.; }
+    (1000. / 240. / ms.max(1.)).min(0.25)
+}
+
+#[test]
+fn smoothing_does_not_extend_latency_on_slow_frames() {
+    assert_eq!(smoothing_weight(None), 0.25);
+    assert!((smoothing_weight(Some(33.333)) - 0.125).abs() < 0.001);
+    assert_eq!(smoothing_weight(Some(80.)), 0.);
+}
+
+#[test]
+fn renewed_heat_cancels_recovery_and_opt_out_is_immediate() {
+    thermal(2);
+    thermal(0);
+    for _ in 0..80 { observe_load(4., 60); }
+    thermal(3);
+    for _ in 0..100 { observe_load(4., 60); }
+    assert_eq!(frame_limit(60), 20);
+    thermal(4);
+    assert_eq!(frame_limit(60), 60);
+    assert_eq!(streaming_budget(), (64, 2000));
 }

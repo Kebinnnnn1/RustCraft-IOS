@@ -225,7 +225,35 @@
      /// Section `key`'s quads in, from `mesh`; whether the section has them now, a section
      /// with no quads counting (there is nothing to draw). False when the arena had no room
      /// for them: the mesh is gone once the game frees it, so the section is remembered here
-@@ -16374,6 +16403,7 @@
+@@ -9533,7 +9562,14 @@
+         let acquired = if fg {
+             None
+         } else {
+-            self.surface.as_ref().map(|s| s.get_current_texture())
++            self.surface.as_ref().map(|s| {
++                #[cfg(target_os = "ios")]
++                let start = Instant::now();
++                let frame = s.get_current_texture();
++                #[cfg(target_os = "ios")]
++                phone_trace::acquired(start.elapsed());
++                frame
++            })
+         };
+         self.last_wait = landed + queued + acquire.elapsed();
+         // Inside the acquire's time already.
+@@ -14929,7 +14965,11 @@
+             if first_frame {
+                 startup_step(format_args!("presenting the first frame"));
+             }
++            #[cfg(target_os = "ios")]
++            let call = Instant::now();
+             self.queue.present(surface_frame);
++            #[cfg(target_os = "ios")]
++            phone_trace::presented(call.elapsed());
+             if self.hdr.is_some()
+                 && let Some(marker) = self.hdr_marker.take()
+             {
+@@ -16374,6 +16414,7 @@
                  backend_order(api, "windows", "aarch64", true),
                  [Backends::default()]
              );
@@ -233,6 +261,37 @@
              assert_eq!(order(api, "macos", "aarch64"), [Backends::default()]);
          }
      }
+@@ -19097,3 +19138,30 @@
+         println!("{report}");
+     }
+ }
++
++#[cfg(target_os = "ios")]
++pub mod phone_trace {
++    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
++    use std::time::Duration;
++    static ACQUIRE: AtomicU32 = AtomicU32::new(0);
++    static PRESENT: AtomicU32 = AtomicU32::new(0);
++    static REUSED: AtomicU32 = AtomicU32::new(0);
++    static EXPANDED: AtomicU32 = AtomicU32::new(0);
++
++    pub(super) fn acquired(d: Duration) {
++        ACQUIRE.fetch_max(d.as_micros().min(u32::MAX as u128) as u32, Relaxed);
++    }
++    pub(super) fn presented(d: Duration) {
++        PRESENT.fetch_max(d.as_micros().min(u32::MAX as u128) as u32, Relaxed);
++    }
++    pub(super) fn allocation(reused: bool) {
++        let counter = if reused { &REUSED } else { &EXPANDED };
++        counter.fetch_add(1, Relaxed);
++    }
++    pub fn read() -> [f32; 4] {
++        [ACQUIRE.swap(0, Relaxed) as f32 / 1000.,
++         PRESENT.swap(0, Relaxed) as f32 / 1000.,
++         REUSED.swap(0, Relaxed) as f32,
++         EXPANDED.swap(0, Relaxed) as f32]
++    }
++}
 --- a/crates/horizon-client-render/src/gfx/device.rs
 +++ b/crates/horizon-client-render/src/gfx/device.rs
 @@ -92,6 +92,9 @@
@@ -637,7 +696,7 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -596,14 +596,237 @@
+@@ -596,14 +596,269 @@
      }
  }
 
@@ -654,6 +713,35 @@
 +        self.settings.toggle_attack = attack;
 +        self.settings.toggle_use = use_item;
 +        if let Err(error) = result { self.error = Some(error); }
++    }
++
++    fn ios_ray(&self, point: Option<[f64; 2]>) -> Option<[f64; 3]> {
++        let point = point?;
++        if !self.camera_type.is_first_person() || self.spectated_camera_snapshot().is_some() {
++            return None;
++        }
++        let size = self.window.as_ref()?.inner_size();
++        let fov = self.fov_degrees(1.0, self.eye_position()?);
++        crate::ios_input::screen_ray(point, self.yaw, self.pitch, fov,
++            f64::from(size.width) / f64::from(size.height))
++    }
++
++    pub(super) fn ios_touch_tick(&mut self, ready: bool) -> crate::ios_input::PickScope {
++        use winit::event::MouseButton;
++        let (tap, point) = crate::ios_input::next_target(
++            ready && self.captured && self.screen == Screen::Playing
++                && self.sleeping.is_none() && self.title.is_none(), self.selected);
++        let guard = crate::ios_input::scope(self.ios_ray(point));
++        if tap && !self.left && !self.right {
++            let entity = self.entity_targeted();
++            let swing = !entity && self.pick().is_none() && self.held().is_some_and(|stack|
++                stack.carries_component(self.items().get(&stack.item), "minecraft:weapon")
++                    && self.use_duration(stack) == 0);
++            let button = if entity || swing { MouseButton::Left } else { MouseButton::Right };
++            self.ios_action(button, true);
++            self.ios_action(button, false);
++        }
++        guard
 +    }
 +
 +    fn ios_events(&mut self, event_loop: &ActiveEventLoop) {
@@ -717,10 +805,12 @@
 +            (1024, KeyCode::KeyE),
 +        ];
 +        let flying = playing && self.player.as_ref().is_some_and(|p| p.flying);
++        crate::ios_input::update_prompt(playing, || self.entity_targeted());
 +        let events = crate::ios_input::drain_items(ui.ui_view.as_ptr(), playing, flying, self.selected, || {
-+            self.held().is_some_and(|stack| self.use_duration(stack) > 0)
++            let _scope = crate::ios_input::scope(self.ios_ray(crate::ios_input::hold_point()));
++            self.entity_targeted() || self.held().is_some_and(|stack| self.use_duration(stack) > 0)
 +        });
-+        for event in events {
++        for &event in &events {
 +            match event {
 +                Event::Look(x, y) => self.device_event(
 +                    event_loop,
@@ -841,6 +931,7 @@
 +                }
 +            }
 +        }
++        crate::ios_input::recycle_events(events);
 +    }
 +}
 +
@@ -875,7 +966,7 @@
          let size = self.options.window_size.map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes =
-@@ -620,10 +843,14 @@
+@@ -620,10 +873,14 @@
          self.unclaimed_window = agent_started && !self.options.offscreen;
          // `--offscreen` renders into a texture: its window would only show white.
          let window_step = startup::step("window.create");
@@ -892,7 +983,7 @@
                  .with_visible(!self.options.offscreen)
                  .with_active(!agent_started),
          ) {
-@@ -652,7 +879,7 @@
+@@ -652,7 +909,7 @@
                  return;
              }
          }
@@ -901,7 +992,7 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -660,6 +887,24 @@
+@@ -660,6 +917,24 @@
          self.previous = Instant::now();
      }
      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -926,7 +1017,7 @@
          let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
              && !self.scripted_run()
              && !self.unclaimed_window
-@@ -682,7 +927,7 @@
+@@ -682,7 +957,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -935,7 +1026,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +935,7 @@
+@@ -690,7 +965,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -944,7 +1035,7 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +997,25 @@
+@@ -752,6 +1027,25 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1312,12 +1403,25 @@
              .map_err(Into::into)
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
-@@ -11491,6 +11491,13 @@
+@@ -2578,6 +2578,10 @@
+             let eye = [x, y + f64::from(e.eye_height), z];
+             return Some((eye, pick_view_vector(e.y_rot, e.x_rot)));
+         }
++        #[cfg(target_os = "ios")]
++        if let Some(ray) = crate::ios_input::pick_ray() {
++            return Some((self.eye_position()?, ray));
++        }
+         Some((self.eye_position()?, pick_view_vector(self.yaw, self.pitch)))
+     }
+     /// `Player.blockInteractionRange`: the block pick's and mining's reach.
+@@ -11491,6 +11495,15 @@
                              let settled =
                                  self.screen == Screen::Playing && !self.streaming.terrain_loading();
                              if !exporting && let Some(presented) = presented_elapsed {
 +                                #[cfg(target_os = "ios")]
 +                                if self.title.is_none() && self.screen == Screen::Playing {
++                                    crate::ios_input::frame_context(self.settings.horizon.target_fps, ms(r.last_wait));
++                                    crate::ios_input::observe_gpu(r.gpu_times.last().copied(), self.settings.horizon.target_fps);
 +                                    crate::ios_input::observe_load(ms(cpu), self.settings.horizon.target_fps);
 +                                    crate::ios_input::record_frame(ms(presented), ms(cpu),
 +                                        r.gpu_times.last().copied(), r.phone_world_size(),
@@ -1326,7 +1430,7 @@
                                  frame_autotune::observe(
                                      &self.settings.horizon,
                                      settled,
-@@ -13139,3 +13146,29 @@
+@@ -13139,3 +13150,29 @@
          })
          .clone()
  }
@@ -1717,7 +1821,7 @@
 -        match self.settings.horizon.pacing {
 +        let pacing = self.settings.horizon.pacing;
 +        #[cfg(target_os = "ios")]
-+        let pacing = if crate::ios_input::frame_limit(60) < 60 {
++        let pacing = if crate::ios_input::grid_pacing(self.settings.vsync) {
 +            horizon_client::graphics::Pacing::Efficient
 +        } else { pacing };
 +        match pacing {
@@ -2597,3 +2701,139 @@
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
+--- a/crates/horizon-client/src/game/items/hand.rs
++++ b/crates/horizon-client/src/game/items/hand.rs
+@@ -392,6 +392,8 @@
+     ) -> Option<Option<(usize, f64, [f64; 3])>> {
+         let eye = v3(self.eye_position()?);
+         let look = v3(super::view_vector(self.yaw, self.pitch));
++        #[cfg(target_os = "ios")]
++        let look = crate::ios_input::pick_ray().map(v3).unwrap_or(look);
+         let reach = attack_reach(range, self.creative);
+         let camera = self.remote_camera_id();
+         let boxes: Vec<(usize, Aabb)> = (self.mobs.iter().enumerate())
+@@ -429,6 +431,8 @@
+     /// The attack and use part of `Minecraft.tick` for the local player:
+     /// attack clicks since the last tick and the held attack button.
+     pub(super) fn tick_local_hand(&mut self) -> Result<()> {
++        #[cfg(target_os = "ios")]
++        let _touch = self.ios_touch_tick(true);
+         if self.screen == Screen::Playing && self.title.is_none() && self.sleeping.is_none() {
+             // Up to each queue's bound; the rest act on the next ticks.
+             let mut clicks = std::mem::take(&mut self.clicks);
+--- a/crates/horizon-client/src/game/network/remote/input.rs
++++ b/crates/horizon-client/src/game/network/remote/input.rs
+@@ -10,6 +10,11 @@
+     }
+
+     pub(super) fn remote_handle_input_body(&mut self) {
++        #[cfg(target_os = "ios")]
++        let _touch = {
++            let ready = self.remote.as_ref().is_some_and(|r| r.loaded_sent) && !self.screen_over_playing();
++            self.ios_touch_tick(ready)
++        };
+         let Some(r) = self.remote.as_mut() else {
+             return;
+         };
+--- a/crates/horizon-client-render/src/gfx/submit.rs
++++ b/crates/horizon-client-render/src/gfx/submit.rs
+@@ -121,7 +121,11 @@
+                         after();
+                     }
+                     if let Some(surface) = job.surface {
++                        #[cfg(target_os = "ios")]
++                        let start = Instant::now();
+                         queue.present(surface);
++                        #[cfg(target_os = "ios")]
++                        super::phone_trace::presented(start.elapsed());
+                     }
+                     if done_tx.send(submission).is_err() {
+                         break;
+--- a/crates/horizon-client-render/src/gfx/arena.rs
++++ b/crates/horizon-client-render/src/gfx/arena.rs
+@@ -96,16 +96,21 @@
+     }
+     /// `give` for many ranges: one merge of the sorted ranges into the list,
+     /// where giving them one by one costs a few tree lookups each.
++    #[cfg(test)]
+     fn give_all(&mut self, mut ranges: Vec<(u64, u64)>) {
++        self.give_all_slice(&mut ranges);
++    }
++
++    fn give_all_slice(&mut self, ranges: &mut [(u64, u64)]) {
+         if ranges.len() < 64 {
+-            for (start, len) in ranges {
++            for &(start, len) in ranges.iter() {
+                 self.give(start, len);
+             }
+             return;
+         }
+         ranges.sort_unstable();
+         let mut free = std::mem::take(&mut self.ranges).into_iter().peekable();
+-        let mut given = ranges.into_iter().peekable();
++        let mut given = ranges.iter().copied().peekable();
+         let mut merged: Vec<(u64, u64)> = Vec::new();
+         loop {
+             let next = match (free.peek(), given.peek()) {
+@@ -571,8 +576,12 @@
+     ) -> Option<(u32, u64)> {
+         let len = Self::span(vertices).min(self.page_limit);
+         if let Some(found) = self.alloc_existing(len) {
++            #[cfg(target_os = "ios")]
++            super::phone_trace::allocation(true);
+             return Some(found);
+         }
++        #[cfg(target_os = "ios")]
++        super::phone_trace::allocation(false);
+         if let Some((index, current)) = self.pages.iter().enumerate().rev().find_map(|(i, p)| {
+             let p = p.as_ref()?;
+             (p.capacity < self.page_limit && self.closing != Some(i as u32))
+@@ -856,6 +865,23 @@
+     }
+     /// `release` for many ranges (page, start, vertices) at once.
+     pub fn release_all(&mut self, ranges: impl IntoIterator<Item = (u32, u64, u64)>) {
++        #[cfg(target_os = "ios")]
++        let ranges = ranges.into_iter();
++        #[cfg(target_os = "ios")]
++        if ranges.size_hint().1.is_some_and(|limit| limit <= 8) {
++            for (page, start, vertices) in ranges {
++                self.release(page, start, vertices);
++            }
++            return;
++        }
++        #[cfg(target_os = "ios")]
++        thread_local! {
++            static SCRATCH: std::cell::Cell<Vec<Vec<(u64, u64)>>> =
++                const { std::cell::Cell::new(Vec::new()) };
++        }
++        #[cfg(target_os = "ios")]
++        let mut by_page = SCRATCH.take();
++        #[cfg(not(target_os = "ios"))]
+         let mut by_page: Vec<Vec<(u64, u64)>> = Vec::new();
+         for (page, start, vertices) in ranges {
+             let page = page as usize;
+@@ -864,7 +890,7 @@
+             }
+             by_page[page].push((start, Self::span(vertices).min(self.page_limit)));
+         }
+-        for (page, ranges) in by_page.into_iter().enumerate() {
++        for (page, ranges) in by_page.iter_mut().enumerate() {
+             if ranges.is_empty() {
+                 continue;
+             }
+@@ -875,8 +901,13 @@
+             if page.free_vertices() + given == page.capacity {
+                 page.free = FreeList::new(page.capacity);
+             } else {
+-                page.free.give_all(ranges);
+-            }
++                page.free.give_all_slice(ranges);
++            }
++            ranges.clear();
++        }
++        #[cfg(target_os = "ios")]
++        if by_page.capacity() <= 64 && by_page.iter().map(Vec::capacity).sum::<usize>() <= 8192 {
++            SCRATCH.set(by_page);
+         }
+     }
+     /// The capacity the newest page grows to for a range of `len`: half as

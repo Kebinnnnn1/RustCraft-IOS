@@ -20,8 +20,9 @@ int32_t rc_packet_size(uint8_t first, uint8_t second, uint8_t third, uint8_t ava
 
 uint32_t rc_gesture(uint32_t previous, float elapsed, float distance, bool ended, bool cancelled);
 void rc_disable_profile(void);
+void rc_pacing_stats(float *out); // 24 floats
 void rc_frame_stats(float *out);
-void rc_thermal(uint32_t level);
+void rc_thermal(uint32_t level); // 0-3 thermal state, 4 disables adaptation
 void rc_device_memory(uint32_t mib);
 bool rc_mod_id(const char *path, char *output, uint32_t capacity);
 void rc_audio_stats(float *out);

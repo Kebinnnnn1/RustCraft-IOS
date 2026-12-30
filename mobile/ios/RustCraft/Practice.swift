@@ -14,9 +14,9 @@ enum InteractionMode: String, CaseIterable {
 
     var hint: String {
         switch self {
-        case .touch: return "Tap to use or place. Hold to charge, eat or mine based on the held item."
+        case .touch: return "Tap enemies to attack or blocks to use or place. Hold to charge, eat or mine based on the held item."
         case .buttons: return "Drag to aim. Press the hammer to attack or the hand to use."
-        case .hybrid: return "Tap to use or place. Hold the screen to mine. Hold the hand button to use."
+        case .hybrid: return "Tap enemies to attack or blocks to use or place. Hold the screen to mine. Hold the hand button to use."
         }
     }
 }
@@ -77,10 +77,11 @@ private struct Pad {
     let mirrored: Bool
     let flying: Bool
     let active: [UInt32]
+    let joystick: Bool
     let interaction: InteractionMode
     var sign: CGFloat { mirrored ? -1 : 1 }
 
-    init(size: CGSize, scale: Double, leftHand: Bool, flying: Bool = false, interaction: InteractionMode = .hybrid, layout: LayoutMap = [:]) {
+    init(size: CGSize, scale: Double, leftHand: Bool, flying: Bool = false, interaction: InteractionMode = .hybrid, joystick: Bool = false, contextual: Bool = false, layout: LayoutMap = [:]) {
         self.layout = layout
         self.size = size
         let step = min(54 * CGFloat(scale), size.height / 4.8, size.width / 10)
@@ -93,9 +94,11 @@ private struct Pad {
         mirrored = leftHand
         self.flying = flying
         self.interaction = interaction
+        self.joystick = joystick
         let base = Self.keys.filter { key in
-            if key == 32 { return interaction == .buttons }
-            if key == 2048 { return interaction != .touch }
+            if joystick && key < 16 { return false }
+            if key == 32 { return interaction != .touch }
+            if key == 2048 { return interaction != .touch || contextual }
             return true
         }.map { $0 == 128 && flying ? UInt32(4096) : $0 }
         let shortcuts = Self.slots.filter { Self.binding($0, layout) != "Off" }
@@ -117,6 +120,7 @@ private struct Pad {
             return CGPoint(x: size.width / 2 + (CGFloat(i) - 2) * gap, y: 32)
         }
         switch key {
+        case 128 where joystick: return CGPoint(x: move.x + sign * spacing * 1.9, y: move.y)
         case 1: return CGPoint(x: move.x, y: move.y - strideSize)
         case 2: return CGPoint(x: move.x, y: move.y + strideSize)
         case 4: return CGPoint(x: move.x - strideSize, y: move.y)
@@ -135,8 +139,9 @@ private struct Pad {
                         "arrow.up.to.line", "arrow.down.to.line", "figure.run", "hammer.fill", "hand.tap.fill"]
     static let utilities: [UInt32] = [8192, 16384, 1024, 512]
     static let slots: [UInt32] = (16..<32).map { UInt32(1) << $0 }
+    static let stick: UInt32 = 0
     static let stats: UInt32 = 32768
-    static let all: [UInt32] = keys + [4096] + utilities + slots + [stats]
+    static let all: [UInt32] = keys + [4096] + utilities + slots + [stats, stick]
     static let choices = ["Off"] + (1...12).map { "F" + String($0) }
         + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".map { String($0) }
 
@@ -151,10 +156,23 @@ private struct Pad {
     }
     static let names: [String] = ["Forward", "Back", "Left", "Right", "Jump", "Sneak", "Sprint",
                         "Attack", "Use / place", "Descend", "Previous slot", "Next slot", "Inventory", "Pause"]
-        + (1...16).map { "Hotkey " + String($0) } + ["Diagnostics"]
+        + (1...16).map { "Hotkey " + String($0) } + ["Diagnostics", "Joystick"]
     static let symbols = icons + ["arrow.down", "chevron.left", "chevron.right", "shippingbox.fill", "pause.fill"]
 
+    func stickDirection(_ point: CGPoint) -> UInt32 {
+        let center = position(Self.stick)
+        let x = point.x - center.x, y = point.y - center.y
+        let length = hypot(x, y)
+        guard length > side(Self.stick) * 0.1 else { return 0 }
+        let threshold = length * 0.382683
+        var bits: UInt32 = 0
+        if abs(x) > threshold { bits |= x > 0 ? 8 : 4 }
+        if abs(y) > threshold { bits |= y > 0 ? 2 : 1 }
+        return bits
+    }
+
     func side(_ key: UInt32) -> CGFloat {
+        if key == Self.stick { return min(size.width, size.height, spacing * 2.5 * CGFloat(layout[key]?.scale ?? 1)) }
         if Self.slots.contains(key) {
             return min(size.height, min(44, size.width / 11) * CGFloat(layout[key]?.scale ?? 1))
         }
@@ -166,13 +184,13 @@ private struct Pad {
     var statsScale: CGFloat {
         let lane = size.width / 2 - 2 * min(48, size.width / 5) - 36
         let preferred = layout[Self.stats].map { CGFloat($0.scale) } ?? min(1, max(0.75, lane / 320))
-        return max(0, min(preferred, size.width / 320, size.height / 68))
+        return max(0, min(preferred, size.width / 320, size.height / 116))
     }
 
     func position(_ key: UInt32) -> CGPoint {
         if key == Self.stats {
             let w = 160 * statsScale
-            let h = 34 * statsScale
+            let h = 58 * statsScale
             let below = 2 * w + 12 > size.width / 2 - 2 * min(48, size.width / 5) - 22
             let saved = layout[key]?.center
             let x = saved.map { (mirrored ? 1 - $0.x : $0.x) * size.width } ?? (6 + w)
@@ -205,7 +223,7 @@ private struct Pad {
                 return key == 4096 ? 128 : key
             }
         }
-        guard spacing > 0 else { return 0 }
+        guard !joystick, spacing > 0 else { return 0 }
         let x = (p.x - move.x) / strideSize
         let y = (p.y - move.y) / strideSize
         guard abs(x) <= 1.55 && abs(y) <= 1.55 else { return 0 }
@@ -227,6 +245,10 @@ private final class TouchPlane: UIView {
     var pad = Pad(size: .zero, scale: 1, leftHand: false)
     var update: ((UInt32, CGFloat, CGFloat, Bool) -> Void)?
     private var held: [ObjectIdentifier: UInt32] = [:]
+    var live = false
+    var direct = false
+    private var holding = false
+    private var stickID: ObjectIdentifier?
     private var camera: ObjectIdentifier?
     private var origin = CGPoint.zero
     private var last = CGPoint.zero
@@ -243,6 +265,14 @@ private final class TouchPlane: UIView {
             // 4096 is a contextual hold on the wire. Descend already maps to 128.
             mask |= pad.interaction == .touch ? 4096 : 32
         }
+        let targeting = gesture == 2 && mask & 2048 == 0
+        if live && (tap || targeting != holding) {
+            let screen = convert(origin, to: window)
+            let area = window?.bounds ?? bounds
+            rc_client_input(tap ? 9 : 10, direct && (tap || targeting) ? 1 : 0,
+                            Double(screen.x / max(1, area.width)), Double(screen.y / max(1, area.height)))
+        }
+        holding = targeting
         update?(mask, dx, dy, tap)
     }
 
@@ -250,6 +280,15 @@ private final class TouchPlane: UIView {
         for touch in touches {
             let key = pad.hit(touch.location(in: self))
             let id = ObjectIdentifier(touch)
+            if key == 0 && pad.joystick && stickID == nil {
+                let p = touch.location(in: self)
+                let center = pad.position(Pad.stick)
+                if hypot(p.x - center.x, p.y - center.y) <= pad.side(Pad.stick) / 2 {
+                    stickID = id
+                    held[id] = pad.stickDirection(p)
+                    continue
+                }
+            }
             if key != 0 {
                 // Toggle only on touch-down. Sliding or lifting never flips a latch.
                 let toggles = pad.toggleMask
@@ -285,7 +324,9 @@ private final class TouchPlane: UIView {
         for touch in touches {
             let id = ObjectIdentifier(touch)
             let p = touch.location(in: self)
-            if id == camera {
+            if id == stickID {
+                held[id] = pad.stickDirection(p)
+            } else if id == camera {
                 distance = max(distance, hypot(p.x - origin.x, p.y - origin.y))
                 gesture = pad.interaction == .buttons ? 1 : rc_gesture(gesture, Float(touch.timestamp - start), Float(distance), false, false)
                 // Do not replay the pre-drag dead zone as one large turn.
@@ -311,6 +352,7 @@ private final class TouchPlane: UIView {
         var tap = false
         for touch in touches {
             let id = ObjectIdentifier(touch)
+            if stickID == id { stickID = nil }
             held[id] = nil
             if camera == id {
                 timer?.cancel()
@@ -329,11 +371,29 @@ private final class TouchPlane: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches, cancelled: true) }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { timer?.cancel(); camera = nil; held.removeAll(); gesture = 0; latched = 0 }
+        if window == nil { timer?.cancel(); stickID = nil; camera = nil; held.removeAll(); gesture = 0; latched = 0 }
+    }
+}
+
+private struct ThumbStick: View {
+    let side: CGFloat
+    let held: UInt32
+    var selected = false
+    var body: some View {
+        let x = (held & 8 != 0 ? 1 : 0) - (held & 4 != 0 ? 1 : 0)
+        let y = (held & 2 != 0 ? 1 : 0) - (held & 1 != 0 ? 1 : 0)
+        let step = side * (x * y == 0 ? 0.28 : 0.20)
+        Circle().fill(Color.ink)
+            .overlay(Circle().stroke(selected ? Color.ember : .white))
+            .overlay(Circle().fill(.white).frame(width: side * 0.38, height: side * 0.38)
+                .offset(x: CGFloat(x) * step, y: CGFloat(y) * step))
+            .frame(width: side, height: side)
     }
 }
 
 private struct MultiTouch: UIViewRepresentable {
+    let live: Bool
+    let direct: Bool
     let pad: Pad
     let update: (UInt32, CGFloat, CGFloat, Bool) -> Void
     func makeUIView(context: Context) -> TouchPlane {
@@ -343,6 +403,8 @@ private struct MultiTouch: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: TouchPlane, context: Context) {
+        view.live = live
+        view.direct = direct
         view.pad = pad
         view.update = update
     }
@@ -385,15 +447,15 @@ private struct StatsTile: View {
         Group {
             if preview {
                 Label("Diagnostics · Drag to move", systemImage: "chart.bar")
-                    .frame(width: 320, height: 68)
+                    .frame(width: 320, height: 116)
                     .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.ember : Color.white, lineWidth: 2))
             } else {
-                FrameReadout().frame(width: 320, height: 68)
+                FrameReadout().frame(width: 320, height: 116)
             }
         }
         .scaleEffect(scale)
-        .frame(width: 320 * scale, height: 68 * scale)
+        .frame(width: 320 * scale, height: 116 * scale)
         .contentShape(Rectangle())
     }
 }
@@ -413,6 +475,8 @@ struct LayoutEditor: View {
 
     @AppStorage("interactionMode") private var savedActions: InteractionMode = .hybrid
     @AppStorage("opacity") private var opacity = 0.78
+    @AppStorage("useJoystick") private var savedStick = false
+    @State private var joystick = false
     @State private var actions: InteractionMode = .hybrid
     @State private var flight = false
     @State private var dockTop = true
@@ -453,6 +517,7 @@ struct LayoutEditor: View {
 
     private func select(_ key: UInt32) {
         selected = key
+        if key < 16 { joystick = key == Pad.stick }
         if key == 4096 { flight = true }
         if key == 128 { flight = false }
     }
@@ -482,6 +547,7 @@ struct LayoutEditor: View {
                 guard let data = try? JSONEncoder().encode(draft) else { return }
                 saved = data
                 savedActions = actions
+                savedStick = joystick
                 dismiss()
             }.bold()
         }.font(.subheadline).padding(12).background(.ultraThinMaterial, in: Capsule())
@@ -495,7 +561,7 @@ struct LayoutEditor: View {
             let zoom = min(1, proxy.size.width / size.width, proxy.size.height / size.height)
             ZStack(alignment: dockTop ? .top : .bottom) {
                 canvas(Pad(size: size, scale: scale, leftHand: mirrored, flying: flight,
-                           interaction: actions, layout: draft))
+                           interaction: actions, joystick: joystick, contextual: true, layout: draft))
                     .frame(width: size.width, height: size.height)
                     .scaleEffect(zoom)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
@@ -505,7 +571,7 @@ struct LayoutEditor: View {
         .foregroundStyle(.white).tint(Color.ember)
         .background(Color.ink.ignoresSafeArea())
         .statusBarHidden()
-        .onAppear { draft = placements(saved); actions = savedActions }
+        .onAppear { draft = placements(saved); actions = savedActions; joystick = savedStick }
         .sheet(isPresented: $showOptions) { options }
     }
 
@@ -532,7 +598,7 @@ struct LayoutEditor: View {
                                 }
                             }.pickerStyle(.menu)
                         }
-                        if !Pad.utilities.contains(selected) {
+                        if selected != Pad.stick && !Pad.utilities.contains(selected) {
                             Picker("Behavior", selection: mode) {
                                 Text("Normal").tag(false)
                                 Text("Toggle").tag(true)
@@ -540,7 +606,7 @@ struct LayoutEditor: View {
                             Text(mode.wrappedValue ? "Tap to hold. Tap again to release." : "Hold to press. Lift to release.")
                                 .font(.caption)
                         }
-                        if !Pad.slots.contains(selected) {
+                        if selected != Pad.stick && !Pad.slots.contains(selected) {
                             Toggle("Show button", isOn: Binding(
                                 get: { draft[selected]?.hidden != true },
                                 set: { draft[selected, default: Placement()].hidden = !$0 }))
@@ -553,9 +619,10 @@ struct LayoutEditor: View {
                                in: 0.1...1, step: 0.05).accessibilityLabel("Opacity")
                         Button("Reset button") { draft[selected] = nil }
                     }
-                    appearanceOptions
+                    if selected != Pad.stick { appearanceOptions }
                 }
                 Section("Layout") {
+                    Toggle("Joystick", isOn: $joystick)
                     InteractionPicker(mode: $actions)
                     Text(actions.hint).font(.caption)
                     Toggle("Preview flying", isOn: $flight)
@@ -626,12 +693,14 @@ struct LayoutEditor: View {
     private func editorKeys(_ pad: Pad) -> [UInt32] {
         let utilities = Pad.utilities.filter { draft[$0]?.hidden != true }
         let stats = showStats || selected == Pad.stats ? [Pad.stats] : []
-        return stats + pad.active + utilities
+        return stats + pad.active + utilities + (pad.joystick ? [Pad.stick] : [])
     }
 
     @ViewBuilder private func editorItem(_ key: UInt32, pad: Pad) -> some View {
         if key == Pad.stats {
             StatsTile(scale: pad.statsScale, preview: true, selected: selected == key)
+        } else if key == Pad.stick {
+            ThumbStick(side: pad.side(key), held: 0, selected: selected == key).opacity(draft[key]?.opacity ?? opacity)
         } else {
             ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key),
                         selected: selected == key, opacity: draft[key]?.opacity ?? opacity, style: draft[key])
@@ -684,6 +753,9 @@ struct Practice: View {
     @AppStorage("controlLayout") private var saved = Data()
     @State private var layout: LayoutMap = [:]
     @State private var editing = false
+    @AppStorage("directTarget") private var direct = false
+    @AppStorage("useJoystick") private var joystick = false
+    var contextual = false
     var live = false
     var flying = false
     @Environment(\.dismiss) private var dismiss
@@ -710,21 +782,26 @@ struct Practice: View {
             }
             GeometryReader { proxy in
                 let pad = Pad(size: proxy.size, scale: scale, leftHand: mirrored, flying: flying,
-                              interaction: interaction, layout: layout)
+                              interaction: interaction, joystick: joystick, contextual: contextual || held & 2048 != 0, layout: layout)
                 if live && showStats {
                     StatsTile(scale: pad.statsScale)
                         .position(pad.position(Pad.stats)).allowsHitTesting(false)
+                }
+                if pad.joystick {
+                    ThumbStick(side: pad.side(Pad.stick), held: held)
+                        .opacity(layout[Pad.stick]?.opacity ?? opacity)
+                        .position(pad.position(Pad.stick)).allowsHitTesting(false)
                 }
                 ForEach(pad.active, id: \.self) { key in
                     ControlIcon(key: key, side: pad.side(key), shortcut: pad.shortcutLabel(key),
                                 selected: held & (key == 4096 ? 128 : key) != 0, opacity: layout[key]?.opacity ?? opacity, style: layout[key])
                         .position(pad.position(key)).allowsHitTesting(false)
                 }
-                MultiTouch(pad: pad) { mask, dx, dy, tap in
+                MultiTouch(live: live, direct: direct, pad: pad) { mask, dx, dy, tap in
                     if held != mask { held = mask }
                     if live {
                         // Horizon applies the game mouse sensitivity and draws its own crosshair.
-                        rc_client_input(0, mask | (tap ? 64 : 0), Double(dx) * sensitivity,
+                        rc_client_input(0, mask, Double(dx) * sensitivity,
                                         Double(invert ? -dy : dy) * sensitivity)
                         return
                     }
@@ -732,7 +809,7 @@ struct Practice: View {
 
                     if let slot = Pad.slots.first(where: { mask & $0 != 0 }) {
                         result = "Hotkey " + Pad.binding(slot, pad.layout)
-                    } else if tap || mask & 2048 != 0 { result = "Use / place" }
+                    } else if tap { result = "Attack / use" } else if mask & 2048 != 0 { result = "Use / place" }
                     else if mask & 128 != 0 { result = flying ? "Descend" : "Sneaking" }
                     else if mask & 4096 != 0 { result = "Hold to use or mine" }
                     else if frame.actions & 32 != 0 { result = "Attack / mine" }
@@ -784,6 +861,9 @@ struct Practice: View {
                     let code = key.count == 1 ? Int(key.utf8.first ?? 0) : (Int(key.dropFirst()) ?? 0)
                     rc_client_input(8, UInt32(index), Double(code), smoothLook ? 1 : 0)
                 }
+            }
+            .onChange(of: interaction, initial: true) { _, value in
+                if live { rc_client_input(11, value == .touch ? 1 : 0, 0, 0) }
             }
             .onChange(of: interaction) { _, _ in
                 held = 0

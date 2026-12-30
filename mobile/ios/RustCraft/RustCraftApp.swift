@@ -177,6 +177,7 @@ enum RustCraftApp {
                         switch phase {
                         case 4: EngineLaunch.loadingResources()
                         case 5: EngineLaunch.started()
+                        case 9, 10: ClientOverlay.shared.interact = phase == 9
                         case 8: ClientOverlay.shared.launcher = true
                         case 6, 7: ClientOverlay.shared.rotate(landscape: phase == 6)
                         default: break
@@ -212,6 +213,7 @@ private final class LauncherDelegate: UIResponder, UIApplicationDelegate {
 private final class ClientOverlay: ObservableObject {
     static let shared = ClientOverlay()
     @Published var playing = false
+    @Published var interact = false
     @Published var flying = false
     @Published var loading = false
     @Published var launcher = true {
@@ -328,7 +330,7 @@ private struct ClientRoot: View {
 
     private func updateHeat() {
         heat = ProcessInfo.processInfo.thermalState
-        rc_thermal(adaptive ? UInt32(heat.rawValue) : 0)
+        rc_thermal(adaptive ? UInt32(heat.rawValue) : 4)
     }
     @StateObject private var store = LibraryStore()
     @ObservedObject private var client = ClientOverlay.shared
@@ -345,7 +347,7 @@ private struct ClientRoot: View {
             } else if client.loading {
                 Color.clear.allowsHitTesting(false)
             } else if client.playing {
-                Practice(live: true, flying: client.flying)
+                Practice(contextual: client.interact, live: true, flying: client.flying)
             } else {
                 HorizonMenu {
                     rc_client_input(3, 0, 0, 0)

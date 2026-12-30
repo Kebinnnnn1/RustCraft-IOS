@@ -28,7 +28,7 @@ The script verifies the source archive digest on extraction, applies `ios-engine
 3. After setup, reopen once. The launcher supports portrait and landscape. Verified resources remain installed across launches. **Controls** opens the practice screen. **Start Game** switches to landscape before graphics setup. The loading indicator stays visible until the title or game appears. Later cold launches show the launcher again. Returning from an active session resumes the existing game.
 
 4. Use **Worlds → Import world → Add to game** to copy a PC world into the private saves folder. In Horizon open Singleplayer. Removing an import leaves the playable copy intact.
-5. Touch menus directly. Tap the center of the movement pad to toggle Sneak. It stays on as you move. Choose **Touch**, **Buttons** or **Hybrid** under **Controls** or **Settings → Split controls**. All modes let you drag to aim. Touch uses a tap to interact and a 350 ms hold to use a timed item or mine. Buttons uses the hammer to attack and the hand to use. Hybrid keeps tap to interact and hold to mine, with a separate hand button for sustained use. The selection persists across launches. In flight the down arrow under Jump descends. The top-center arrows change hotbar slots. Inventory and pause open the game’s own screens. **Controls** stays a separate diagnostic.
+5. Touch menus directly. Tap the center of the movement pad to toggle Sneak. It stays on as you move. Choose **Touch**, **Buttons** or **Hybrid** under **Controls** or **Settings → Split controls**. All modes let you drag to aim. Touch taps attack entities or interact with blocks. Hold for 350 ms to use a timed item or mine. Aim the crosshair at an entity to reveal the hand button for interactions such as trading. Buttons uses the hammer to attack and the hand to use. Hybrid combines tap attacks and interactions with both action buttons. Hold the screen to mine and hold the hand button for sustained use. The selection persists across launches. In flight the down arrow under Jump descends. The top-center arrows change hotbar slots. Inventory and pause open the game’s own screens. **Controls** stays a separate diagnostic.
 
 Settings calls `rc_validate_client`. With the client linked, it checks for `Application Support/RustCraft/resources/horizon-resources.json` and validates startup options with Horizon's parser. It does not verify every resource or start the game. The client accepts explicit app directories, player name and an optional server. There is no dedicated server option on this path.
 
@@ -67,9 +67,9 @@ Validate the full client and PC interoperability on device before packaging. No 
 
 Open **Controls → Edit layout** or **Settings → Split controls → Edit layout**.
 Drag a button, or select it by name and tap an empty spot in the landscape preview.
-The slider adjusts the selected button from 60% to 200% of its base size.
+The slider adjusts the selected button from 35% to 300% of its base size.
 Save commits the layout on this device. Cancel discards edits, including resets.
-Attack and Use appear in Buttons mode. Hybrid shows Use alone. Descend replaces Sneak in flight.
+Attack and Use appear in Buttons and Hybrid. Touch previews the contextual Use button. Descend replaces Sneak in flight.
 Overlapping buttons can cover one another, so use the picker to separate them.
 
 In Add server and Player profile, tap Done above the keyboard or drag the form
@@ -198,7 +198,13 @@ Hybrid is the default for new installs. Explicit legacy preferences migrate
 to Touch or Buttons. Start with a Normal Use button for press-and-release
 actions. A Toggle button needs a second tap to release.
 
+Under **Settings → Split controls**, choose the D-pad (default) or enable the eight-way joystick. Move and resize it in Edit layout. Crosshair targeting is the default. Direct touch uses the tapped position in first person. Dedicated buttons, third-person views and projectile direction still use the crosshair.
+
 Repeat these checks in a local world and on a compatible server.
+
+- In Touch and Hybrid, tap an off-center mob with Direct touch enabled. Check that the mob takes a single hit and that a wall blocks the attack. Switch to Crosshair and check that the centered target takes the hit instead.
+- Move diagonally with the joystick while looking and attacking with a second finger. Lift each finger separately and verify that movement and attacks stop independently.
+- Aim at a villager in Touch mode, press the contextual hand to trade, then turn away and check that the hand disappears.
 
 - Aim at open sky and tap once with a pearl off cooldown. Verify one throw.
 - Carry arrows and hold Use with a bow, aim while charging, then release.

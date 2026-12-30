@@ -447,9 +447,63 @@ struct FilesPage: View {
         }
     }
 
+    private func heading(_ title: String, _ symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.headline).foregroundStyle(Color.ember)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 10).accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private func category(_ title: String, _ type: ContentKind, _ hint: String) -> some View {
+        let items = entries.filter { $0.kind == type }
+        heading(title, type.symbol)
+        if items.isEmpty {
+            Text(hint).font(.footnote).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        itemRows(items)
+    }
+
+    private func itemRows(_ items: [LocalItem]) -> some View {
+        ForEach(items) { item in
+            HStack(spacing: 12) {
+                if item.kind == .skin { Face(item: item).frame(width: 40, height: 40) }
+                else { Image(systemName: item.kind.symbol).foregroundStyle(Color.ember).frame(width: 40) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.name).bold().lineLimit(1)
+                    Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+                    if item.kind == .mod {
+                        Text(report.rows[item.name] ?? "No startup result · reopen after import")
+                            .font(.caption).lineLimit(2)
+                    }
+                }
+                Spacer()
+                if item.kind == .mod && report.rows[item.name]?.hasPrefix("Disabled") == true {
+                    Button("Enable") {
+                        do {
+                            try Disk.selectMod(item.name, enabled: true)
+                            store.problem = "Close and reopen RustCraft to enable " + item.name
+                        } catch { store.problem = error.localizedDescription }
+                    }.disabled(store.busy)
+                } else if item.kind == .world {
+                    Button("Add to game") { Task { await store.install(item) } }
+                        .disabled(store.busy).foregroundStyle(Color.ember).frame(minHeight: 44)
+                } else if item.kind == .skin {
+                    Button(store.selectedSkin == item.id.uuidString ? "Selected" : "Use") {
+                        store.selectedSkin = item.id.uuidString
+                    }.foregroundStyle(Color.ember).frame(minHeight: 44)
+                }
+                Button { removing = item } label: {
+                    Image(systemName: "trash").frame(width: 44, height: 44)
+                }.disabled(store.busy).accessibilityLabel("Remove \(item.name)")
+            }.padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
     var body: some View {
-        FileList(title: worlds ? "Local worlds" : "Mods, skins & packs", empty: entries.isEmpty,
-                 message: worlds ? "Import a copy of a PC world folder containing level.dat. The region inspector counts stored chunks without changing the original." : "Import a Horizon mod (.hmod or ZIP with horizon-mod.toml at the root), a PNG skin or a resource pack folder.",
+        FileList(title: worlds ? "Local worlds" : "Library", empty: worlds && entries.isEmpty,
+                 message: "Import a copy of a PC world folder containing level.dat. The region inspector counts stored chunks without changing the original.",
                  icon: worlds ? "mountain.2" : "shippingbox") {
             if store.busy { ProgressView() }
             else if worlds {
@@ -469,39 +523,16 @@ struct FilesPage: View {
                 } label: { Label("Import", systemImage: "plus").frame(minHeight: 44) }
             }
         } rows: {
-            ForEach(entries) { item in
-                HStack(spacing: 12) {
-                    if item.kind == .skin { Face(item: item).frame(width: 40, height: 40) }
-                    else { Image(systemName: item.kind.symbol).foregroundStyle(Color.ember).frame(width: 40) }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.name).bold().lineLimit(1)
-                        Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
-                        if item.kind == .mod {
-                            Text(report.rows[item.name] ?? "No startup result · reopen after import")
-                                .font(.caption).lineLimit(2)
-                        }
-                    }
-                    Spacer()
-                    if item.kind == .mod && report.rows[item.name]?.hasPrefix("Disabled") == true {
-                        Button("Enable") {
-                            do {
-                                try Disk.selectMod(item.name, enabled: true)
-                                store.problem = "Close and reopen RustCraft to enable " + item.name
-                            } catch { store.problem = error.localizedDescription }
-                        }.disabled(store.busy)
-                    } else if item.kind == .world {
-                        Button("Add to game") { Task { await store.install(item) } }
-                            .disabled(store.busy).foregroundStyle(Color.ember).frame(minHeight: 44)
-                    } else if item.kind == .skin {
-                        Button(store.selectedSkin == item.id.uuidString ? "Selected" : "Use") {
-                            store.selectedSkin = item.id.uuidString
-                        }.foregroundStyle(Color.ember).frame(minHeight: 44)
-                    }
-                    Button { removing = item } label: {
-                        Image(systemName: "trash").frame(width: 44, height: 44)
-                    }.disabled(store.busy).accessibilityLabel("Remove \(item.name)")
-                }.padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
+            if worlds {
+                itemRows(entries)
+            } else {
+                category("Mods", .mod, "Import a Horizon mod (.hmod, ZIP or folder).")
+                category("Resource Packs", .pack, "Import a folder containing pack.mcmeta.")
+                heading("Shaders", "sun.max.fill")
+                Text("Manage shaders in the game under Options → Horizon Settings → Shader Packs.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                category("Skins", .skin, "Import a PNG skin.")
             }
         }
         .onAppear { if !worlds { report = ModReport.read() } }

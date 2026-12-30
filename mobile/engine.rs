@@ -269,6 +269,18 @@ pub unsafe extern "C" fn rc_frame_stats(out: *mut f32) {
     unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()); }
 }
 
+/// # Safety
+/// out must reference at least 24 writable floats on the main thread.
+#[no_mangle]
+pub unsafe extern "C" fn rc_pacing_stats(out: *mut f32) {
+    if out.is_null() { return; }
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    let values = horizon_game::ios_input::pacing_stats();
+    #[cfg(not(all(feature = "client", target_os = "ios")))]
+    let values = [0f32; 24];
+    unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()); }
+}
+
 #[no_mangle]
 pub extern "C" fn rc_thermal(level: u32) {
     #[cfg(all(feature = "client", target_os = "ios"))]
