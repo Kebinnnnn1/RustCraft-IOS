@@ -83,3 +83,78 @@ mod tests {
         );
     }
 }
+
+// Only examine staged content. Accept a pack at the root or one unambiguous
+// wrapper folder. Never silently choose between packs in a collection.
+fn pack_root(root: &std::path::Path, shader: bool) -> Option<std::path::PathBuf> {
+    use std::fs;
+    let valid = |dir: &std::path::Path| {
+        let marker = dir.join(if shader { "shaders" } else { "pack.mcmeta" });
+        fs::symlink_metadata(marker).is_ok_and(|info| {
+            if shader { info.is_dir() } else { info.is_file() && info.len() > 0 }
+        })
+    };
+    if !fs::symlink_metadata(root).ok()?.is_dir() { return None; }
+    if valid(root) { return Some(root.to_owned()); }
+    let mut found = None;
+    for entry in fs::read_dir(root).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        if name == "__MACOSX" || name.to_string_lossy().starts_with('.') { continue; }
+        if entry.file_type().ok()?.is_dir() && valid(&entry.path()) {
+            if found.is_some() { return None; }
+            found = Some(entry.path());
+        }
+    }
+    found
+}
+
+/// # Safety
+/// Both pointers refer to NUL-terminated UTF-8 paths in a private staging
+/// directory. The output must be a fresh sibling of the input.
+#[no_mangle]
+pub unsafe extern "C" fn rc_stage_pack(
+    input: *const std::ffi::c_char, output: *const std::ffi::c_char, shader: bool,
+) -> bool {
+    use std::{ffi::CStr, path::Path};
+    if input.is_null() || output.is_null() { return false; }
+    let (Ok(input), Ok(output)) = (
+        unsafe { CStr::from_ptr(input) }.to_str(),
+        unsafe { CStr::from_ptr(output) }.to_str(),
+    ) else { return false };
+    let (input, output) = (Path::new(input), Path::new(output));
+    if input.parent() != output.parent() || output.try_exists().unwrap_or(true) {
+        return false;
+    }
+    pack_root(input, shader).is_some_and(|src| std::fs::rename(src, output).is_ok())
+}
+
+#[test]
+fn pack_staging_handles_wrappers_wrong_types_and_multiple_roots() {
+    use std::{ffi::CString, fs};
+    let tmp = std::env::temp_dir().join(format!("rustcraft-pack-{}", std::process::id()));
+    fs::create_dir(&tmp).unwrap();
+    let src = tmp.join("content");
+    let dst = tmp.join("ready");
+    fs::create_dir_all(src.join("Example/shaders")).unwrap();
+    assert!(pack_root(&src, false).is_none());
+    assert_eq!(pack_root(&src, true), Some(src.join("Example")));
+    fs::create_dir_all(src.join("Second/shaders")).unwrap();
+    assert!(pack_root(&src, true).is_none());
+    fs::write(src.join("pack.mcmeta"), b"").unwrap();
+    assert!(pack_root(&src, false).is_none());
+    fs::write(src.join("pack.mcmeta"), b"{}").unwrap();
+    let c = |p: &std::path::Path| CString::new(p.to_str().unwrap()).unwrap();
+    assert!(unsafe { rc_stage_pack(c(&src).as_ptr(), c(&dst).as_ptr(), false) });
+    assert!(dst.join("pack.mcmeta").is_file());
+    fs::create_dir_all(src.join("shaders")).unwrap();
+    assert!(!unsafe { rc_stage_pack(c(&src).as_ptr(), c(&dst).as_ptr(), true) });
+    let fresh = tmp.join("shader");
+    assert!(unsafe { rc_stage_pack(c(&src).as_ptr(), c(&fresh).as_ptr(), true) });
+    assert!(fresh.join("shaders").is_dir());
+    fs::create_dir_all(src.join("Wrapped/shaders")).unwrap();
+    let nested = tmp.join("nested");
+    assert!(unsafe { rc_stage_pack(c(&src).as_ptr(), c(&nested).as_ptr(), true) });
+    assert!(nested.join("shaders").is_dir());
+    fs::remove_dir_all(tmp).unwrap();
+}

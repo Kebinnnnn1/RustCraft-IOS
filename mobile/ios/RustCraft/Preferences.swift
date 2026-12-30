@@ -2,26 +2,57 @@ import SwiftUI
 import UIKit
 import os
 
+// Skin files are immutable and named by import UUID. Only cache the
+// composited 8 x 8 face, never the complete source texture.
+private actor FaceCache {
+    static let shared = FaceCache()
+    private let faces = NSCache<NSUUID, UIImage>()
+
+    init() { faces.countLimit = 32 }
+
+    func image(_ id: UUID) -> UIImage? {
+        if let face = faces.object(forKey: id as NSUUID) { return face }
+        let file = Disk.root.appendingPathComponent(id.uuidString).appendingPathComponent("skin.png")
+        guard let source = UIImage(contentsOfFile: file.path)?.cgImage,
+              let context = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        for x in [8, 40] {
+            guard let layer = source.cropping(to: CGRect(x: CGFloat(x), y: 8, width: 8, height: 8)) else { continue }
+            context.draw(layer, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        guard let result = context.makeImage() else { return nil }
+        let image = UIImage(cgImage: result)
+        faces.setObject(image, forKey: id as NSUUID)
+        return image
+    }
+}
+
 struct Face: View {
-    let item: LocalItem
+    let id: UUID
+    @State private var thumbnail: UIImage?
+    init(item: LocalItem) { id = item.id }
+    init(id: UUID) { self.id = id }
     var body: some View {
-        ZStack {
-            if let png = UIImage(contentsOfFile: item.file.path)?.cgImage {
-                ForEach([8, 40], id: \.self) { x in
-                    if let layer = png.cropping(to: CGRect(x: CGFloat(x), y: 8, width: 8, height: 8)) {
-                        Image(decorative: layer, scale: 1).interpolation(.none).resizable()
-                    }
-                }
+        Group {
+            if let thumbnail {
+                Image(uiImage: thumbnail).interpolation(.none).resizable()
+            } else {
+                Image(systemName: "person.crop.circle.fill").resizable().scaledToFit().foregroundStyle(Color.flame)
             }
         }.clipShape(RoundedRectangle(cornerRadius: 6))
+            .task(id: id) {
+                let image = await FaceCache.shared.image(id)
+                if !Task.isCancelled { thumbnail = image }
+            }
     }
 }
 
 struct Avatar: View {
     @EnvironmentObject private var store: LibraryStore
     var body: some View {
-        if let skin = store.items.first(where: { $0.kind == .skin && $0.id.uuidString == store.selectedSkin }) {
-            Face(item: skin)
+        if let id = UUID(uuidString: store.selectedSkin) {
+            Face(id: id)
         } else {
             Image(systemName: "person.crop.circle.fill").resizable().scaledToFit()
                 .symbolRenderingMode(.palette).foregroundStyle(.white, Color.ember)
@@ -230,7 +261,7 @@ struct PerformancePage: View {
                 Text("Reduces chunk work when warm. Limits gameplay to 30 FPS when hot and 20 FPS at critical temperature until the device cools.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Toggle("Show gameplay diagnostics", isOn: $showStats)
-                FrameReadout()
+                if showStats { FrameReadout() }
                 LabeledContent("App session", value: Self.sessionID)
                     .font(.footnote.monospacedDigit())
                 Text("A new ID means RustCraft started fresh. Returning to the launcher keeps the same session.")

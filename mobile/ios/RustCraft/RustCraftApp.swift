@@ -70,6 +70,7 @@ private enum Preparation {
 // overrides recovery, and a successful title frame clears the marker.
 @MainActor
 private enum EngineLaunch {
+    static var resourcesReady = false
     static let ticket = Disk.root.appendingPathComponent(".launch-once")
     static let log = Disk.root.appendingPathComponent("window-startup.log")
     static var banner: UIStackView?
@@ -169,7 +170,8 @@ enum RustCraftApp {
         ModReport.beginLaunch()
         do { try Disk.applyModChanges() }
         catch { EngineLaunch.notice = "Could not apply pending mod changes. " + error.localizedDescription }
-        if Disk.hasClientResources && EngineLaunch.begin() {
+        EngineLaunch.resourcesReady = Disk.hasClientResources
+        if EngineLaunch.resourcesReady && EngineLaunch.begin() {
             // winit calls UIApplicationMain. No SwiftUI App or second run loop.
             let status = rc_run_client(Disk.root.path, Disk.resources.path, player) { view, phase in
                 MainActor.assumeIsolated {
@@ -338,7 +340,6 @@ private struct ClientRoot: View {
         Group {
             if client.launcher {
                 Launcher().environmentObject(store).task {
-                    store.load()
                     if let message = EngineLaunch.notice {
                         EngineLaunch.notice = nil
                         store.problem = message
@@ -384,22 +385,48 @@ private struct ClientRoot: View {
 }
 
 extension Color {
+    static let flame = Color(red: 1, green: 0.535, blue: 0.27)
+    static let night = Color(red: 0.071, green: 0.086, blue: 0.114)
+    static let surface = Color(red: 0.13, green: 0.15, blue: 0.19)
     static let ember = Color(red: 1, green: 0.39, blue: 0.115)
     static let ink = Color(red: 0.062, green: 0.064, blue: 0.105)
 }
 
 struct Glass: ViewModifier {
     var radius: CGFloat
-    @Environment(\.accessibilityReduceTransparency) private var reduce
     func body(content: Content) -> some View {
-        let border = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content
-            .background(reduce ? Color.ink : Color.ink.opacity(0.36), in: border)
-            .background(.ultraThinMaterial, in: border)
-            .overlay(border.stroke(LinearGradient(colors: [.white.opacity(0.32), .white.opacity(0.08)],
-                                                 startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
-                .allowsHitTesting(false))
-            .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+        content.background(Color.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+private struct PixelHills: View {
+    var body: some View {
+        Canvas { context, size in
+            let step = size.width / 24
+            let unit = size.height / 9
+            let sun = min(size.width * 0.11, size.height * 0.55)
+            context.fill(Path(CGRect(x: size.width * 0.72, y: 0, width: sun, height: sun)), with: .color(.flame))
+            func ridge(_ heights: [Int], _ color: Color) {
+                var path = Path()
+                for (x, height) in heights.enumerated() {
+                    let h = CGFloat(height) * unit
+                    path.addRect(CGRect(x: CGFloat(x) * step, y: size.height - h, width: step + 0.25, height: h))
+                }
+                context.fill(path, with: .color(color))
+            }
+            ridge([1,2,3,3,5,6,6,5,4,3,2,2,3,4,5,5,4,3,2,2,3,3,4,4], Color(red: 0.28, green: 0.36, blue: 0.45))
+            ridge([1,2,2,3,3,3,2,2,1,1,1,2,2,2,3,3,3,3,4,4,4,3,3,3], Color(red: 0.4, green: 0.52, blue: 0.55))
+            let pine = Color(red: 0.09, green: 0.16, blue: 0.21)
+            ridge([4,4,3,3,2,2,2,1,1,1,1,1,1,2,2,2,2,2,2,3,3,3,4,4], pine)
+            for x in [2, 20, 22] {
+                let height = CGFloat(x == 22 ? 8 : 6)
+                for i in 0..<3 {
+                    let width = unit * CGFloat(i + 1)
+                    context.fill(Path(CGRect(x: CGFloat(x)*step - width/2, y: (9 - height + CGFloat(i))*unit,
+                                             width: width, height: 2*unit)), with: .color(pine))
+                }
+            }
+        }.clipped()
     }
 }
 
@@ -439,20 +466,20 @@ struct SceneArt: View {
 }
 
 enum Page: String, CaseIterable {
-    case home = "Home", worlds = "Worlds", servers = "Servers", library = "Library", performance = "Performance"
+    case home = "Home", library = "Library", worlds = "Worlds", servers = "Servers", settings = "Settings"
     var icon: String {
         switch self {
         case .home: return "house.fill"
         case .worlds: return "globe.americas.fill"
         case .servers: return "server.rack"
-        case .performance: return "speedometer"
+        case .settings: return "slider.horizontal.3"
         case .library: return "square.stack.3d.up.fill"
         }
     }
 }
 
 enum Panel: String, Identifiable {
-    case profile, settings, server
+    case profile, settings, performance, server
     var id: String { rawValue }
 }
 
@@ -492,16 +519,17 @@ final class PendingImport {
 
 struct ResourcePicker: UIViewControllerRepresentable {
     let source: ImportSource
-    let finish: (URL?) -> Void
+    var multiple = false
+    let finish: ([URL]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // Files delivers a local copy for archives. Directories must open in place.
+        // Open batches in place so Files does not duplicate all archives up front.
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: source.contentTypes,
-            asCopy: source != .folder)
-        picker.allowsMultipleSelection = false
+            asCopy: !multiple && source != .folder)
+        picker.allowsMultipleSelection = multiple
         picker.delegate = context.coordinator
         return picker
     }
@@ -509,16 +537,16 @@ struct ResourcePicker: UIViewControllerRepresentable {
     func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        var finish: ((URL?) -> Void)?
-        init(_ finish: @escaping (URL?) -> Void) { self.finish = finish }
+        var finish: (([URL]) -> Void)?
+        init(_ finish: @escaping ([URL]) -> Void) { self.finish = finish }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            finish?(urls.first)
+            finish?(urls)
             finish = nil
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            finish?(nil)
+            finish?([])
             finish = nil
         }
     }
@@ -567,9 +595,10 @@ struct Launcher: View {
     @State private var stage = Progress(totalUnitCount: 3)
     @State private var startedAt = Date()
     @State private var preparationText = ""
-    @State private var ready = Disk.hasClientResources
+    @State private var ready = EngineLaunch.resourcesReady
     @MainActor private func scheduleLaunch() {
         do {
+            EngineLaunch.resourcesReady = true
             try EngineLaunch.request()
             store.problem = "Resources ready. Close RustCraft from the app switcher and reopen it once. Choose Start Game or Controls when you’re ready."
         } catch { store.problem = error.localizedDescription }
@@ -590,122 +619,190 @@ struct Launcher: View {
             preparationText = "Checking Piston for 26.4…"
             let index = try await Preparation.index()
             progress.completedUnitCount = 1
-            try await Task.detached(priority: .userInitiated) { try Preparation.install(index, progress: progress) }.value
-            guard Disk.hasClientResources else { throw ImportFailure("Resource verification failed.") }
+            try await Task.detached(priority: .userInitiated) {
+                try Preparation.install(index, progress: progress)
+                guard Disk.hasClientResources else { throw ImportFailure("Resource verification failed.") }
+            }.value
             ready = true
             scheduleLaunch()
         } catch { store.problem = error.localizedDescription }
     }
     @EnvironmentObject private var store: LibraryStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("player") private var player = "Player"
     @State private var page: Page = .home
     @State private var panel: Panel?
     @State private var practice = false
-    @Namespace private var navigation
+    @Environment(\.dynamicTypeSize) private var textSize
+    @AppStorage("phoneOverrides") private var overrides = false
+    @AppStorage("phoneProfile") private var savedProfile = Data()
+    @AppStorage("interactionMode") private var touch: InteractionMode = .hybrid
+    @State private var checking = false
+
+    private var graphics: String {
+        guard overrides else { return "Managed by Horizon" }
+        let preset = (try? JSONDecoder().decode(PhoneProfile.self, from: savedProfile)) ?? .horizon
+        if preset == .saver { return "Saver" }
+        if preset == .performance { return "Performance" }
+        if preset == .quality { return "Quality" }
+        return preset.scale == 0 ? "Default" : "Custom"
+    }
+
+    private var primaryTitle: String {
+        if store.busy { return "Library busy…" }
+        if checking { return "Checking files…" }
+        if importing { return "Preparing…" }
+        if client.rotating { return "Rotating…" }
+        if client.linked && ready { return "Start Game" }
+        return ready ? "Reopen app" : "Prepare resources"
+    }
+
+    @MainActor private func play() {
+        guard !checking, !store.busy, !importing, !client.rotating else { return }
+        if ready {
+            checking = true
+            Task {
+                defer { checking = false }
+                let valid = await Task.detached(priority: .userInitiated) { Disk.hasClientResources }.value
+                guard valid else {
+                    EngineLaunch.resourcesReady = false
+                    ready = false
+                    store.problem = "The 26.4 resources are incomplete. Prepare them again before playing."
+                    return
+                }
+                guard !store.busy, page == .home, panel == nil, !practice else { return }
+                if client.linked { client.start() } else { scheduleLaunch() }
+            }
+        } else if Preparation.pack != nil {
+            Task { await prepare() }
+        } else { chooseResources = true }
+    }
+
+    private func row(_ title: String, _ value: String, _ destination: Panel) -> some View {
+        Button { panel = destination } label: {
+            let layout = textSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                Text(title).font(.body.weight(.semibold))
+                if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Text(value).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                if !textSize.isAccessibilitySize { Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary) }
+            }.padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: 54, alignment: .leading).contentShape(Rectangle())
+        }
+    }
+
+    private var setup: some View {
+        VStack(spacing: 0) {
+            row(page == .home ? "Graphics" : "Performance", graphics, .performance)
+            Divider()
+            row(page == .home ? "Touch mode" : "Controls & engine", touch.rawValue.capitalized, .settings)
+            if page == .settings {
+                Divider()
+                row("Player profile", player, .profile)
+            }
+        }.padding(.horizontal, 18).glass(16)
+    }
+
+    private var home: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Play").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("HORIZON  /  26.4").font(.caption.bold()).tracking(1.6).foregroundStyle(Color.flame)
+                    Text(client.linked && ready ? "Ready to play" : ready ? "Resources ready" : "Set up Horizon")
+                        .font(.title2.bold()).padding(.top, 8)
+                    Text(client.linked && ready ? "Resources prepared" : ready ? "Reopen RustCraft to finish setup" : "Prepare your 26.4 resources to play")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    PixelHills().frame(height: 64).accessibilityHidden(true)
+                }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 10)
+                    .background(Color(red: 0.14, green: 0.18, blue: 0.23), in: RoundedRectangle(cornerRadius: 18))
+                Button(action: play) {
+                    Label(primaryTitle, systemImage: client.linked && ready ? "play.fill" : "arrow.down.circle.fill")
+                        .font(.headline).foregroundStyle(Color.night)
+                        .frame(maxWidth: .infinity, minHeight: 60)
+                        .background(Color.flame, in: RoundedRectangle(cornerRadius: 15))
+                }.disabled(importing || checking || store.busy || client.rotating)
+                Button { practice = true } label: {
+                    Text("Controls").font(.headline).frame(maxWidth: .infinity, minHeight: 52).glass(14)
+                }
+                Text("SETUP").font(.caption.bold()).tracking(1.4).foregroundStyle(.secondary).padding(.top, 12)
+                setup
+            }.padding(.vertical, 12)
+        }
+    }
+
+    @ViewBuilder private var section: some View {
+        switch page {
+        case .home: home
+        case .settings:
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Settings").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    setup
+                }.padding(.vertical, 12)
+            }
+        case .servers:
+            if store.serversReady { ServersPage { panel = .server } }
+            else { loadState(servers: true) }
+        case .worlds, .library:
+            if store.itemsReady { FilesPage(worlds: page == .worlds).id(page) }
+            else { loadState(servers: false) }
+        }
+    }
+
+    private func loadState(servers: Bool) -> some View {
+        Group {
+            if let error = servers ? store.serverError : store.libraryError {
+                VStack { Text(error); Button("Retry") { Task { await store.load(servers: servers) } }.frame(minHeight: 44) }
+            } else { ProgressView("Loading…") }
+        }.task(id: servers) {
+            if (servers ? store.serverError : store.libraryError) == nil {
+                await store.load(servers: servers)
+            }
+        }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 0) {
+            ForEach(Page.allCases, id: \.self) { item in
+                Button { page = item } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: item.icon).font(.system(size: 19, weight: .medium))
+                        Text(item.rawValue).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                    }.dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        .foregroundStyle(item == page ? Color.flame : Color.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
+                }.accessibilityLabel(item.rawValue)
+                    .accessibilityAddTraits(page == item ? .isSelected : [])
+            }
+        }.overlay(alignment: .top) { Divider() }
+    }
 
     var body: some View {
-        GeometryReader { proxy in
-            let compact = proxy.size.height < 365
-            let narrow = proxy.size.width < 740
-            let portrait = proxy.size.height > proxy.size.width
-            ZStack {
-                SceneArt()
-                if page != .home { Color.ink.opacity(0.46).ignoresSafeArea() }
-                VStack(spacing: compact ? 6 : 12) {
-                    HStack(spacing: 10) {
-                        Brand().frame(width: 42, height: 42).accessibilityHidden(true)
-                        Text(page == .home ? "MOBILE" : page.rawValue.uppercased())
-                            .font(.system(size: 13, weight: .heavy, design: .rounded)).tracking(2.3)
-                        Spacer()
-                        Button { panel = .profile } label: {
-                            HStack(spacing: 9) {
-                                Avatar().frame(width: 29, height: 29)
-                                if !narrow {
-                                    Text(player).font(.subheadline.bold()).lineLimit(1)
-                                        .truncationMode(.tail).fixedSize(horizontal: true, vertical: false)
-                                }
-                            }.padding(.leading, 8).padding(.trailing, narrow ? 8 : 16)
-                                .frame(height: 44).glass(24)
-                        }.accessibilityLabel("Player profile, \(player)")
-                        Button { panel = .settings } label: {
-                            Image(systemName: "gearshape.fill").frame(width: 44, height: 44).glass(24)
-                        }.accessibilityLabel("Settings")
-                    }
-                    Group {
-                        switch page {
-                        case .home:
-                            HStack {
-                                VStack(alignment: portrait ? .center : .leading, spacing: compact ? 9 : 15) {
-                                    HStack(spacing: 9) {
-                                        Capsule().fill(Color.ember).frame(width: 24, height: 3)
-                                        Text("HORIZON  26.4").tracking(2.6).font(.system(size: 12, weight: .bold))
-                                    }
-                                    Text("RustCraft").tracking(-3)
-                                        .font(.system(size: min(99, proxy.size.height * 0.19, proxy.size.width * 0.18), weight: .black, design: .rounded))
-                                        .minimumScaleFactor(0.6).lineLimit(1)
-                                        .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
-                                    let actions = portrait ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-                                    actions {
-                                        Button {
-                                            if client.linked { client.start() }
-                                            else if ready {
-                                                scheduleLaunch()
-                                            } else if Preparation.pack != nil {
-                                                Task { await prepare() }
-                                            } else { chooseResources = true }
-                                        } label: {
-                                            Label(client.linked ? (client.rotating ? "Rotating…" : "Start Game") : importing ? "Preparing…" : ready ? "Reopen app" : "Prepare resources",
-                                                  systemImage: client.linked ? "play.fill" : "arrow.down.circle.fill")
-                                                .padding(.horizontal, narrow ? 16 : 25).frame(minWidth: portrait ? 224 : nil).frame(height: compact ? 46 : 54)
-                                                .background(LinearGradient(colors: [.ember, Color(red: 0.91, green: 0.255, blue: 0.035)],
-                                                                           startPoint: .top, endPoint: .bottom), in: Capsule())
-                                                .overlay(Capsule().stroke(.white.opacity(0.24)))
-                                                .shadow(color: .ember.opacity(0.23), radius: 15, y: 6)
-                                        }
-                                        .disabled(importing || client.rotating)
-                                        Button { practice = true } label: {
-                                            Label("Controls", systemImage: "gamecontroller.fill")
-                                                .padding(.horizontal, narrow ? 14 : 21).frame(minWidth: portrait ? 224 : nil).frame(height: compact ? 46 : 54).glass(30)
-                                        }
-                                    }.font(.system(size: narrow ? 14 : 16, weight: .bold, design: .rounded))
-                                }.padding(.leading, narrow ? 3 : 18)
-                                if !portrait { Spacer(minLength: 0) }
-                            }
-                        case .worlds: FilesPage(worlds: true)
-                        case .servers: ServersPage { panel = .server }
-                        case .library: FilesPage(worlds: false)
-                        case .performance: PerformancePage()
-                        }
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity).id(page)
-                    HStack(spacing: 3) {
-                        ForEach(Page.allCases, id: \.self) { item in
-                            Button { page = item } label: {
-                                HStack(spacing: 7) {
-                                    Image(systemName: item.icon).foregroundStyle(item == page ? Color.ember : Color.white.opacity(0.8))
-                                    if !narrow || page == item { Text(item.rawValue) }
-                                }.font(.system(size: 14, weight: .semibold, design: .rounded))
-                                    .padding(.horizontal, narrow ? 10 : 14).frame(height: 44)
-                                    .background {
-                                        if page == item {
-                                            Capsule().fill(.white.opacity(0.14))
-                                                .matchedGeometryEffect(id: "selected", in: navigation)
-                                        }
-                                    }.contentShape(Rectangle())
-                            }.accessibilityLabel(item.rawValue)
-                                .accessibilityAddTraits(page == item ? .isSelected : [])
-                        }
-                    }.padding(5).glass(28)
-                }
-                .padding(.horizontal, narrow ? 12 : 24)
-                .padding(.vertical, compact ? 6 : 13)
-                .frame(maxWidth: 1250)
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                Brand().frame(width: 36, height: 36).accessibilityHidden(true)
+                Text("RustCraft").font(.title3.bold())
+                Spacer()
+                Button { panel = .profile } label: {
+                    Avatar().frame(width: 30, height: 30).frame(width: 44, height: 44).glass(22)
+                }.accessibilityLabel("Player profile, \(player)")
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: page)
-        }
+            section.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if !store.batchProgress.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(store.batchProgress).font(.footnote).lineLimit(2)
+                    ProgressView(value: store.batchFraction).tint(.flame)
+                }.padding(.vertical, 6)
+            }
+            tabs
+        }.padding(.horizontal, 18).frame(maxWidth: 760)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.night.ignoresSafeArea())
         .buttonStyle(.plain)
-        .statusBarHidden()
         .foregroundStyle(.white)
+        .statusBarHidden()
+        .disabled(importing || checking || client.rotating)
         .overlay {
             if importing {
                 ZStack {
@@ -733,7 +830,14 @@ struct Launcher: View {
         .sheet(item: $panel) { item in
             switch item {
             case .settings: Preferences()
-            case .profile: Profile()
+            case .performance:
+                NavigationStack {
+                    PerformancePage().navigationTitle("Performance").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { panel = nil } } }
+                }
+            case .profile:
+                if store.itemsReady { Profile() }
+                else { loadState(servers: false) }
             case .server: AddServer()
             }
         }
@@ -746,8 +850,8 @@ struct Launcher: View {
             Text("Select the 26.4 resources ZIP, or go inside the 26.4 folder and tap Open without selecting a file.")
         }
         .fullScreenCover(item: $picker, onDismiss: importSelection) { source in
-            ResourcePicker(source: source) { url in
-                if let url { pendingImport.receive(url, source: source) }
+            ResourcePicker(source: source) { urls in
+                if let url = urls.first { pendingImport.receive(url, source: source) }
                 picker = nil
             }
             .ignoresSafeArea()

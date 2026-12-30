@@ -11,6 +11,7 @@ void rc_client_input(uint32_t kind, uint32_t mask, double x, double y);
 void rc_set_performance(uint32_t scale, uint32_t fps, uint32_t chunks, uint32_t textures, uint32_t particles, bool dynamic);
 int32_t rc_unpack_percent(void);
 bool rc_unpack_resources(const char *archive, const char *staging);
+bool rc_stage_pack(const char *input, const char *output, bool shader);
 // 1 valid startup options, 0 rejected, -1 launcher-only build. Does not start gameplay.
 int32_t rc_validate_client(const char *game_dir, const char *resources,
                            const char *name, const char *server);

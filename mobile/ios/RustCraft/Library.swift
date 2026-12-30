@@ -3,11 +3,19 @@ import UniformTypeIdentifiers
 import ImageIO
 
 enum ContentKind: String, Codable, CaseIterable {
-    case world = "World", pack = "Resource pack", skin = "Skin", mod = "Horizon mod"
+    case world = "World", pack = "Resource pack", shader = "Shader pack", skin = "Skin", mod = "Horizon mod"
+    var packDirectory: URL? {
+        switch self {
+        case .pack: return Disk.root.appendingPathComponent("resourcepacks", isDirectory: true)
+        case .shader: return Disk.root.appendingPathComponent("shaderpacks", isDirectory: true)
+        default: return nil
+        }
+    }
     var symbol: String {
         switch self {
         case .world: return "mountain.2.fill"
         case .pack: return "shippingbox.fill"
+        case .shader: return "sun.max.fill"
         case .skin: return "person.fill"
         case .mod: return "puzzlepiece.extension.fill"
         }
@@ -21,12 +29,19 @@ struct LocalItem: Identifiable, Codable {
     let bytes: Int64
     let chunks: Int
     let date: Date
+    // Installed entries come from directory enumeration. Never trust a path
+    // from a legacy item.json when removing a library item.
+    var installed = false
+    enum CodingKeys: String, CodingKey { case id, kind, name, bytes, chunks, date }
     var folder: URL {
+        if installed, let dir = kind.packDirectory { return dir.appendingPathComponent(name, isDirectory: true) }
         if kind == .mod { return Disk.mods.appendingPathComponent(name + ".hmod") }
         return Disk.root.appendingPathComponent(id.uuidString, isDirectory: true)
     }
     var file: URL { folder.appendingPathComponent(kind == .skin ? "skin.png" : "content") }
     var subtitle: String {
+        if installed { return kind.rawValue + "  ·  Installed" }
+        if kind == .pack { return "Resource pack  ·  Library only" }
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         return kind == .world ? "\(chunks.formatted()) chunks  ·  \(size)" : "\(kind.rawValue)  ·  \(size)"
     }
@@ -199,6 +214,17 @@ enum Disk {
             items.append(LocalItem(id: UUID(), kind: .mod, name: url.deletingPathExtension().lastPathComponent,
                                    bytes: Int64(info.fileSize ?? 0), chunks: 0, date: info.creationDate ?? .distantPast))
         }
+        for kind in [ContentKind.pack, .shader] {
+            guard let parent = kind.packDirectory, fm.fileExists(atPath: parent.path) else { continue }
+            guard try parent.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { continue }
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .creationDateKey]
+            for url in try fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles) {
+                guard let info = try? url.resourceValues(forKeys: keys),
+                      info.isDirectory == true, info.isSymbolicLink != true else { continue }
+                items.append(LocalItem(id: UUID(), kind: kind, name: url.lastPathComponent,
+                                       bytes: 0, chunks: 0, date: info.creationDate ?? .distantPast, installed: true))
+            }
+        }
         return items.sorted { $0.date > $1.date }
     }
 
@@ -215,7 +241,7 @@ enum Disk {
         return try result.get()
     }
 
-    private static func copy(_ source: URL, kind: ContentKind) throws -> LocalItem {
+    static func copy(_ source: URL, kind: ContentKind, storedName: String? = nil) throws -> LocalItem {
         let fm = FileManager.default
         let id = UUID()
         let staging = root.appendingPathComponent(".import-" + id.uuidString, isDirectory: true)
@@ -246,6 +272,36 @@ enum Disk {
                     chunks += Int(count)
                 }
             } else { throw ImportFailure("This file type cannot be imported.") }
+        }
+        if let parent = kind.packDirectory {
+            let info = try source.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            let directory = info.isDirectory == true
+            guard info.isSymbolicLink != true, directory || (info.isRegularFile == true && source.pathExtension.lowercased() == "zip") else {
+                throw ImportFailure("Choose a ZIP or a pack folder.")
+            }
+            let name = storedName ?? (directory ? source : source.deletingPathExtension()).lastPathComponent
+            guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("\\"),
+                  !name.contains(where: { $0.isNewline }) else { throw ImportFailure("Rename this pack and try again.") }
+            let item = LocalItem(id: id, kind: kind, name: name, bytes: 0, chunks: 0, date: Date(), installed: true)
+            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            guard try parent.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                throw ImportFailure("Cannot install to a linked folder.")
+            }
+            guard !fm.fileExists(atPath: item.folder.path) else {
+                throw ImportFailure("Already installed. Rename the new pack or remove the existing one first.")
+            }
+            if directory {
+                try transfer(source, destination, depth: 0)
+            } else if !rc_unpack_resources(source.path, destination.path) {
+                throw ImportFailure("Cannot extract this ZIP. Check its format, size and available storage.")
+            }
+            let ready = staging.appendingPathComponent("ready", isDirectory: true)
+            guard rc_stage_pack(destination.path, ready.path, kind == .shader) else {
+                let marker = kind == .shader ? "a shaders folder" : "pack.mcmeta"
+                throw ImportFailure("Choose one pack containing " + marker + " at its root or inside one wrapper folder.")
+            }
+            try fm.moveItem(at: ready, to: item.folder)
+            return item
         }
         if kind == .mod {
             let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
@@ -282,7 +338,7 @@ enum Disk {
                 throw ImportFailure("Choose a 64 × 64 or 64 × 32 PNG skin under 2 MB.")
             }
         } else {
-            let marker = kind == .world ? "level.dat" : "pack.mcmeta"
+            let marker = "level.dat"
             let file = source.appendingPathComponent(marker)
             guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   values.isRegularFile == true, (values.fileSize ?? 0) > 0 else {
@@ -303,20 +359,53 @@ final class LibraryStore: ObservableObject {
     @Published var items: [LocalItem] = []
     @Published var servers: [SavedServer] = []
     @Published var busy = false
-    private var hasLoaded = false
+    @Published var batchProgress = ""
+    @Published private(set) var itemsReady = false
+    @Published private(set) var serversReady = false
+    @Published private(set) var libraryError: String?
+    @Published private(set) var serverError: String?
+    @Published private(set) var batchFraction = 0.0
+    @Published private(set) var retryCount = 0
+    private var retryBatch: (urls: [URL], kind: ContentKind, name: String?)?
+    private var readingItems = false
+    private var readingServers = false
     @Published var problem: String?
     @Published var selectedSkin = UserDefaults.standard.string(forKey: "skin") ?? "" {
         didSet { UserDefaults.standard.set(selectedSkin, forKey: "skin") }
     }
-    func load() {
-        guard !hasLoaded else { return }
-        do {
-            items = try Disk.read()
-            if FileManager.default.fileExists(atPath: Disk.servers.path) {
-                servers = try JSONDecoder().decode([SavedServer].self, from: Data(contentsOf: Disk.servers))
-            }
-            hasLoaded = true
-        } catch { problem = error.localizedDescription }
+    func load(servers onlyServers: Bool) async {
+        if onlyServers {
+            guard !serversReady, !readingServers else { return }
+            readingServers = true
+            serverError = nil
+            defer { readingServers = false }
+            do {
+                servers = try await Task.detached(priority: .userInitiated) { () throws -> [SavedServer] in
+                    try FileManager.default.createDirectory(at: Disk.root, withIntermediateDirectories: true)
+                    guard FileManager.default.fileExists(atPath: Disk.servers.path) else { return [] }
+                    return try JSONDecoder().decode([SavedServer].self, from: Data(contentsOf: Disk.servers))
+                }.value
+                serversReady = true
+            } catch { serverError = error.localizedDescription }
+        } else {
+            guard !itemsReady, !readingItems else { return }
+            readingItems = true
+            libraryError = nil
+            defer { readingItems = false }
+            do {
+                items = try await Task.detached(priority: .userInitiated) { try Disk.read() }.value
+                itemsReady = true
+            } catch { libraryError = error.localizedDescription }
+        }
+    }
+
+    func retryPacks() async {
+        guard let batch = retryBatch else { return }
+        await addPacks(batch.urls, kind: batch.kind, storedName: batch.name)
+    }
+    func clearRetry() {
+        retryBatch = nil
+        retryCount = 0
     }
     func save(_ list: [SavedServer]) {
         do {
@@ -335,10 +424,49 @@ final class LibraryStore: ObservableObject {
             if kind == .skin { selectedSkin = item.id.uuidString }
         } catch { problem = error.localizedDescription }
     }
-    func remove(_ item: LocalItem) {
+    func addPacks(_ urls: [URL], kind: ContentKind, storedName: String? = nil) async {
+        guard !busy, !urls.isEmpty, kind.packDirectory != nil else { return }
+        busy = true
+        clearRetry()
+        batchFraction = 0
+        defer { busy = false; batchProgress = "" }
+        var failedURLs: [URL] = []
+        var failures: [String] = []
+        for (index, url) in urls.enumerated() {
+            batchProgress = "\(kind.rawValue) · \(index + 1) of \(urls.count) · \(storedName ?? url.lastPathComponent)"
+            do {
+                let item = try await Task.detached(priority: .userInitiated) {
+                    if let storedName { return try Disk.copy(url, kind: kind, storedName: storedName) }
+                    return try Disk.add(url, kind: kind)
+                }.value
+                items.insert(item, at: 0)
+            } catch {
+                failedURLs.append(url)
+                failures.append((storedName ?? url.lastPathComponent) + " · " + error.localizedDescription)
+            }
+            batchFraction = Double(index + 1) / Double(urls.count)
+        }
+        if !failedURLs.isEmpty {
+            retryBatch = (failedURLs, kind, storedName)
+            retryCount = failedURLs.count
+        }
+        let count = urls.count - failures.count
+        let path = kind == .shader ? "Options → Horizon Settings → Shader Packs" : "Options → Resource Packs"
+        var summary = "Installed \(count) of \(urls.count)."
+        if count > 0 { summary += " Enable in " + path + "." }
+        if !failures.isEmpty { summary += "\n\n" + failures.joined(separator: "\n") }
+        problem = summary
+    }
+
+    func remove(_ item: LocalItem) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
         do {
-            if item.kind == .mod { try Disk.selectMod(item.name, enabled: false) }
-            try FileManager.default.removeItem(at: item.folder)
+            try await Task.detached(priority: .userInitiated) {
+                if item.kind == .mod { try Disk.selectMod(item.name, enabled: false) }
+                try FileManager.default.removeItem(at: item.folder)
+            }.value
             if item.kind == .mod { problem = "Reopen RustCraft to finish unloading the mod." }
             items.removeAll { $0.id == item.id }
             if selectedSkin == item.id.uuidString { selectedSkin = "" }
@@ -420,7 +548,14 @@ struct ModReport {
     }
 }
 
+private final class PackSelection {
+    var kind: ContentKind = .pack
+    var urls: [URL] = []
+}
+
 struct FilesPage: View {
+    @Environment(\.dynamicTypeSize) private var textSize
+    @State private var expanded: ContentKind?
     @State private var report = ModReport()
     @State private var showingReport = false
     let worlds: Bool
@@ -428,6 +563,8 @@ struct FilesPage: View {
     @State private var kind: ContentKind = .world
     @State private var picking = false
     @State private var modPicker: ImportSource?
+    @State private var packPicker: ImportSource?
+    @State private var batch = PackSelection()
     @State private var pendingMod = PendingImport()
     @State private var removing: LocalItem?
     private var entries: [LocalItem] { store.items.filter { ($0.kind == .world) == worlds } }
@@ -438,6 +575,7 @@ struct FilesPage: View {
 
     @MainActor private func importMod() {
         guard let (url, source, scoped) = pendingMod.take() else { return }
+        expanded = .mod
         Task {
             defer {
                 if scoped { url.stopAccessingSecurityScopedResource() }
@@ -447,21 +585,72 @@ struct FilesPage: View {
         }
     }
 
-    private func heading(_ title: String, _ symbol: String) -> some View {
-        Label(title, systemImage: symbol)
-            .font(.headline).foregroundStyle(Color.ember)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 10).accessibilityAddTraits(.isHeader)
+    private func choosePacks(_ type: ContentKind, _ source: ImportSource) {
+        batch.kind = type
+        batch.urls = []
+        packPicker = source
+    }
+
+    private func importPacks() {
+        let urls = batch.urls
+        let type = batch.kind
+        batch.urls = []
+        guard !urls.isEmpty else { return }
+        expanded = type
+        Task { await store.addPacks(urls, kind: type) }
+    }
+
+    private var importBadge: some View {
+        Label("Import", systemImage: "plus")
+            .font(.subheadline.bold()).foregroundStyle(Color.flame)
+            .padding(.horizontal, 12).frame(minHeight: 44)
+            .background(Color(red: 0.23, green: 0.18, blue: 0.15), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder private func importButton(_ type: ContentKind) -> some View {
+        if type == .skin {
+            Button { pick(.skin) } label: { importBadge }
+        } else {
+            Menu {
+                if type == .mod {
+                    Button("Horizon mod (.hmod or ZIP)") { modPicker = .modArchive }
+                    Button("Horizon mod folder") { modPicker = .folder }
+                } else {
+                    Button("Select ZIP files") { choosePacks(type, .zip) }
+                    Button("Choose folders") { choosePacks(type, .folder) }
+                }
+            } label: { importBadge }
+        }
     }
 
     @ViewBuilder private func category(_ title: String, _ type: ContentKind, _ hint: String) -> some View {
-        let items = entries.filter { $0.kind == type }
-        heading(title, type.symbol)
-        if items.isEmpty {
+        let items = store.items.filter { $0.kind == type }
+        let count = items.filter { $0.kind != .pack || $0.installed }.count
+        let open = expanded == type
+        let status = type == .skin ? "saved" : "installed"
+        let formats = type == .skin ? "PNG" : type == .mod ? "Horizon mods" : "ZIP or folder"
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            Button { expanded = open ? nil : type } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(title).font(.headline)
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Text("\(count) \(status) · \(formats)").font(.subheadline).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.accessibilityValue(open ? "Expanded" : "Collapsed")
+            importButton(type).accessibilityLabel("Import " + title).disabled(store.busy)
+        }.padding(14).glass(16)
+        if open {
             Text(hint).font(.footnote).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
+            itemRows(items)
         }
-        itemRows(items)
     }
 
     private func itemRows(_ items: [LocalItem]) -> some View {
@@ -484,7 +673,11 @@ struct FilesPage: View {
                             try Disk.selectMod(item.name, enabled: true)
                             store.problem = "Close and reopen RustCraft to enable " + item.name
                         } catch { store.problem = error.localizedDescription }
-                    }.disabled(store.busy)
+                    }.disabled(store.busy).frame(minHeight: 44)
+                } else if item.kind == .pack && !item.installed {
+                    Button("Install") {
+                        Task { await store.addPacks([item.file], kind: .pack, storedName: item.name) }
+                    }.disabled(store.busy).foregroundStyle(Color.ember).frame(minHeight: 44)
                 } else if item.kind == .world {
                     Button("Add to game") { Task { await store.install(item) } }
                         .disabled(store.busy).foregroundStyle(Color.ember).frame(minHeight: 44)
@@ -501,41 +694,50 @@ struct FilesPage: View {
         }
     }
 
+    private var library: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Library").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button { showingReport = true } label: {
+                        Image(systemName: "doc.text.magnifyingglass").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Mod diagnostics")
+                }
+                if store.retryCount > 0 {
+                    HStack {
+                        Button("Retry failed imports (\(store.retryCount))") {
+                            Task { await store.retryPacks() }
+                        }.foregroundStyle(Color.flame).disabled(store.busy)
+                        Spacer()
+                        Button { store.clearRetry() } label: {
+                            Image(systemName: "xmark").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Dismiss retry")
+                    }
+                }
+                category("Mods", .mod, "Import a Horizon mod. Reopen RustCraft to load newly installed mods.")
+                category("Resource Packs", .pack, "Choose ZIPs or folders containing pack.mcmeta. Enable packs in Options → Resource Packs.")
+                category("Shaders", .shader, "Choose ZIPs or folders containing shaders/. Enable them in Options → Horizon Settings → Shader Packs.")
+                category("Skins", .skin, "Import a 64 × 64 or 64 × 32 PNG to use with your profile.")
+            }.padding(.vertical, 12)
+        }.task { report = await Task.detached(priority: .utility) { ModReport.read() }.value }
+    }
+
     var body: some View {
-        FileList(title: worlds ? "Local worlds" : "Library", empty: worlds && entries.isEmpty,
-                 message: "Import a copy of a PC world folder containing level.dat. The region inspector counts stored chunks without changing the original.",
-                 icon: worlds ? "mountain.2" : "shippingbox") {
-            if store.busy { ProgressView() }
-            else if worlds {
-                Button { pick(.world) } label: { Label("Import world", systemImage: "folder.badge.plus") }.frame(minHeight: 44)
-            } else {
-                Button {
-                    report = ModReport.read()
-                    showingReport = true
-                } label: {
-                    Image(systemName: "doc.text.magnifyingglass").frame(width: 44, height: 44)
-                }.accessibilityLabel("Mod diagnostics")
-                Menu {
-                    Button("Horizon mod (.hmod or ZIP)") { modPicker = .modArchive }
-                    Button("Horizon mod folder") { modPicker = .folder }
-                    Button("PNG skin") { pick(.skin) }
-                    Button("Resource pack folder") { pick(.pack) }
-                } label: { Label("Import", systemImage: "plus").frame(minHeight: 44) }
-            }
-        } rows: {
+        Group {
             if worlds {
-                itemRows(entries)
-            } else {
-                category("Mods", .mod, "Import a Horizon mod (.hmod, ZIP or folder).")
-                category("Resource Packs", .pack, "Import a folder containing pack.mcmeta.")
-                heading("Shaders", "sun.max.fill")
-                Text("Manage shaders in the game under Options → Horizon Settings → Shader Packs.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                category("Skins", .skin, "Import a PNG skin.")
-            }
+                FileList(title: "Local worlds", empty: entries.isEmpty,
+                         message: "Import a copy of a PC world folder containing level.dat. The original is unchanged.",
+                         icon: "mountain.2") {
+                    if store.busy { ProgressView() }
+                    else {
+                        Button { pick(.world) } label: {
+                            Label("Import world", systemImage: "folder.badge.plus")
+                        }.frame(minHeight: 44)
+                    }
+                } rows: { itemRows(entries) }
+            } else { library }
         }
-        .onAppear { if !worlds { report = ModReport.read() } }
         .sheet(isPresented: $showingReport) {
             NavigationStack {
                 ScrollView {
@@ -549,15 +751,21 @@ struct FilesPage: View {
                         Button("Done") { showingReport = false }
                     }
                     ToolbarItemGroup(placement: .primaryAction) {
-                        Button("Refresh") { report = ModReport.read() }
+                        Button("Refresh") { Task { report = await Task.detached { ModReport.read() }.value } }
                         ShareLink(item: report.details(entries))
                     }
                 }
             }
         }
+        .fullScreenCover(item: $packPicker, onDismiss: importPacks) { source in
+            ResourcePicker(source: source, multiple: true) { urls in
+                batch.urls = urls
+                packPicker = nil
+            }.ignoresSafeArea()
+        }
         .fullScreenCover(item: $modPicker, onDismiss: importMod) { source in
-            ResourcePicker(source: source) { url in
-                if let url { pendingMod.receive(url, source: source) }
+            ResourcePicker(source: source) { urls in
+                if let url = urls.first { pendingMod.receive(url, source: source) }
                 modPicker = nil
             }.ignoresSafeArea()
         }
@@ -565,13 +773,14 @@ struct FilesPage: View {
             switch result {
             case .success(let url):
                 let selected = kind
+                expanded = selected
                 Task { await store.add(url, kind: selected) }
             case .failure(let error): store.problem = error.localizedDescription
             }
         }
         .alert("Remove local copy?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                presenting: removing) { item in
-            Button("Remove", role: .destructive) { store.remove(item) }
+            Button("Remove", role: .destructive) { Task { await store.remove(item) } }
             Button("Cancel", role: .cancel) {}
         } message: { item in Text("Delete \(item.name) from RustCraft on this device? The original file stays in Files.") }
     }
