@@ -34,7 +34,7 @@
             ARCHS = arm64;
             ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
             CODE_SIGN_STYLE = Automatic;
-            CURRENT_PROJECT_VERSION = 25;
+            CURRENT_PROJECT_VERSION = 26;
             GENERATE_INFOPLIST_FILE = NO;
             INFOPLIST_FILE = RustCraft/Info.plist;
             LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../target/aarch64-apple-ios/debug");
@@ -53,7 +53,7 @@
             ARCHS = arm64;
             ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
             CODE_SIGN_STYLE = Automatic;
-            CURRENT_PROJECT_VERSION = 25;
+            CURRENT_PROJECT_VERSION = 26;
             GENERATE_INFOPLIST_FILE = NO;
             INFOPLIST_FILE = RustCraft/Info.plist;
             LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../target/aarch64-apple-ios/debug");

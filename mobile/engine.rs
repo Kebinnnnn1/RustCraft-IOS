@@ -123,6 +123,14 @@ pub extern "C" fn rc_client_input(kind: u32, mask: u32, x: f64, y: f64) {
     let _ = (kind, mask, x, y);
 }
 
+#[no_mangle]
+pub extern "C" fn rc_hotbar_slot(x: f64, y: f64) -> i32 {
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    { horizon_game::ios_input::hotbar_slot(x, y) }
+    #[cfg(not(all(feature = "client", target_os = "ios")))]
+    { let _ = (x, y); -1 }
+}
+
 /// Validate the app's launch parameters without entering the desktop event loop.
 /// # Safety
 /// Non-null arguments must point to NUL-terminated UTF-8 strings for this call.

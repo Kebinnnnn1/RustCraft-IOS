@@ -248,6 +248,14 @@ private final class TouchPlane: UIView {
     var live = false
     var direct = false
     private var holding = false
+    private var hotbarTouches: [ObjectIdentifier: Int32] = [:]
+
+    private func hotbarSlot(_ touch: UITouch) -> Int32 {
+        guard live, let window, window.bounds.width > 0, window.bounds.height > 0 else { return -1 }
+        let point = touch.location(in: window)
+        return rc_hotbar_slot(Double(point.x / window.bounds.width), Double(point.y / window.bounds.height))
+    }
+
     private var stickID: ObjectIdentifier?
     private var camera: ObjectIdentifier?
     private var origin = CGPoint.zero
@@ -297,6 +305,13 @@ private final class TouchPlane: UIView {
                 if normal != 0 { held[id] = normal }
                 continue
             }
+            // Custom buttons and joystick have first claim. A slot tap is
+            // independent of an existing camera or movement finger.
+            let slot = hotbarSlot(touch)
+            if slot >= 0 {
+                hotbarTouches[id] = slot
+                continue
+            }
             guard camera == nil else { continue }
             camera = id
             origin = touch.location(in: self)
@@ -324,6 +339,12 @@ private final class TouchPlane: UIView {
         for touch in touches {
             let id = ObjectIdentifier(touch)
             let p = touch.location(in: self)
+            if let slot = hotbarTouches[id] {
+                // A drag off the slot cancels the tap without starting a look
+                // or world interaction halfway through the gesture.
+                if hotbarSlot(touch) != slot { hotbarTouches[id] = nil }
+                continue
+            }
             if id == stickID {
                 held[id] = pad.stickDirection(p)
             } else if id == camera {
@@ -352,6 +373,12 @@ private final class TouchPlane: UIView {
         var tap = false
         for touch in touches {
             let id = ObjectIdentifier(touch)
+            if let slot = hotbarTouches.removeValue(forKey: id) {
+                if !cancelled && hotbarSlot(touch) == slot {
+                    rc_client_input(12, UInt32(slot), 0, 0)
+                }
+                continue
+            }
             if stickID == id { stickID = nil }
             held[id] = nil
             if camera == id {
@@ -371,7 +398,7 @@ private final class TouchPlane: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches, cancelled: true) }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { timer?.cancel(); stickID = nil; camera = nil; held.removeAll(); gesture = 0; latched = 0 }
+        if window == nil { timer?.cancel(); hotbarTouches.removeAll(); stickID = nil; camera = nil; held.removeAll(); gesture = 0; latched = 0 }
     }
 }
 
@@ -816,7 +843,11 @@ struct Practice: View {
                     else if dx != 0 || dy != 0 { result = "Look" }
                     else if mask != 0 { result = "Movement input" }
                     else { result = "Released" }
-                }.id(gestureID).frame(width: proxy.size.width, height: proxy.size.height)
+                }.id(gestureID)
+                    // The engine draws the bottom of the HUD below the home
+                    // indicator inset. Keep the button layout in its safe area.
+                    .ignoresSafeArea(.container, edges: live ? .bottom : [])
+                    .frame(width: proxy.size.width, height: proxy.size.height)
                 if live {
                     ForEach(Pad.utilities.filter { layout[$0]?.hidden != true }, id: \.self) { key in
                         Button {

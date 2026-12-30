@@ -11,6 +11,7 @@ pub enum Event {
     Use,
     Keyboard(bool),
     Wheel(i8),
+    Hotbar(u8),
     Pointer(f64, f64, bool),
     Reset(u32),
 }
@@ -169,6 +170,42 @@ pub(crate) fn show_launcher(view: *mut c_void) {
     }
 }
 
+// The HUD uses its own scaled coordinate system. Keep only the geometry
+// actually drawn by the last frame, never a reference to Game across UIKit.
+#[derive(Clone, Copy)]
+struct Hotbar {
+    origin: [i32; 2],
+    size: [i32; 2],
+}
+
+thread_local! {
+    static HOTBAR: std::cell::Cell<Option<Hotbar>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn clear_hotbar() { HOTBAR.set(None); }
+
+pub(crate) fn show_hotbar(origin: [i32; 2], size: [i32; 2]) {
+    HOTBAR.set(Some(Hotbar { origin, size }));
+}
+
+// Return a zero-based slot, or -1 for a touch outside the nine item slots.
+pub fn hotbar_slot(x: f64, y: f64) -> i32 {
+    let Some(bar) = HOTBAR.get() else { return -1 };
+    if inactive() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y)
+        || !STATE.with_borrow(|s| !s.launcher && matches!(s.view, Some((_, true))))
+    {
+        return -1;
+    }
+    let dx = x * f64::from(bar.size[0]) - f64::from(bar.origin[0]);
+    let dy = y * f64::from(bar.size[1]) - f64::from(bar.origin[1]);
+    // Horizon draws a 182 x 22 sprite with a one-pixel border and nine
+    // 20-unit cells. Give the outer border to the nearest slot.
+    if !(0.0..182.0).contains(&dx) || !(0.0..=22.0).contains(&dy) {
+        return -1;
+    }
+    (((dx - 1.0) / 20.0) as i32).clamp(0, 8)
+}
+
 pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
     STATE.with_borrow_mut(|s| {
         if kind == 11 { s.want_prompt = mask != 0; return; }
@@ -218,6 +255,9 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
                 if mask & 64 != 0 {
                     s.queue.push(Event::Use);
                 }
+            }
+            (12, Some(true)) if mask < 9 && !s.launcher && !inactive() && HOTBAR.get().is_some() => {
+                s.queue.push(Event::Hotbar(mask as u8));
             }
             (7, Some(false)) => s.queue.push(Event::Keyboard(mask != 0)),
             (1, Some(false)) => s.queue.push(Event::Pointer(
@@ -303,7 +343,11 @@ pub(crate) fn drain_items(
         let mut previous = s.delivered;
         // A slot change ends a held action. Require a new press rather than
         // using the newly selected item with the previous item's gesture.
-        let changed_slot = s.action_slot.is_some_and(|slot| slot != selected);
+        let changed_slot = s.action_slot.is_some_and(|slot| {
+            slot != selected || s.queue.iter().any(|event| {
+                matches!(event, Event::Hotbar(next) if usize::from(*next) != selected)
+            })
+        });
         let release = changed_slot && previous & (USE | ATTACK) != 0;
         if release { previous &= !(USE | ATTACK); }
         let mut context = s.context_action;
@@ -440,6 +484,59 @@ mod tests {
         assert_eq!(drain_flight(v, true, true), [Event::Buttons(0, 1)]);
         submit(0, 129, 0., 0.);
         assert_eq!(drain_flight(v, true, true), [Event::Buttons(1, 129)]);
+    }
+
+    #[test]
+    fn hotbar_hits_follow_hud_scale_and_border() {
+        drain(std::ptr::null_mut(), true);
+        for (w, h) in [(556, 257), (927, 428), (1389, 642)] {
+            let left = w / 2 - 91;
+            show_hotbar([left, h - 22], [w, h]);
+            let at = |x: i32, y: i32| hotbar_slot(f64::from(x) / f64::from(w), f64::from(y) / f64::from(h));
+            for slot in 0..9 {
+                assert_eq!(at(left + 11 + 20 * slot, h - 11), slot);
+            }
+            assert_eq!(at(left + 1, h), 0);
+            assert_eq!(at(left + 181, h - 1), 8);
+            assert_eq!(at(left - 1, h - 1), -1);
+            assert_eq!(at(left + 183, h - 1), -1);
+            assert_eq!(at(left + 91, h - 23), -1);
+        }
+        assert_eq!(hotbar_slot(f64::NAN, 1.), -1);
+        clear_hotbar();
+        assert_eq!(hotbar_slot(0.5, 1.), -1);
+    }
+
+    #[test]
+    fn hotbar_is_gameplay_only_and_never_an_item_tap() {
+        let view = std::ptr::null_mut();
+        drain(view, false);
+        show_hotbar([109, 218], [400, 240]);
+        assert_eq!(hotbar_slot(0.5, 0.98), -1);
+        submit(12, 5, 0., 0.);
+        assert!(drain(view, false).is_empty());
+        drain(view, true);
+        submit(12, 9, 0., 0.);
+        submit(12, 8, 0., 0.);
+        submit(12, 0, 0., 0.);
+        assert_eq!(drain(view, true), [Event::Hotbar(8), Event::Hotbar(0)]);
+        assert!(STATE.with_borrow(|s| s.taps.is_empty()));
+        clear_hotbar();
+        submit(12, 1, 0., 0.);
+        assert!(drain(view, true).is_empty());
+    }
+
+    #[test]
+    fn selecting_another_slot_releases_use_but_keeps_walking() {
+        let view = std::ptr::null_mut();
+        drain(view, true);
+        show_hotbar([109, 218], [400, 240]);
+        submit(0, 1 | USE, 0., 0.);
+        drain(view, true);
+        submit(12, 4, 0., 0.);
+        assert_eq!(drain(view, true), [Event::Buttons(1 | USE, 1), Event::Hotbar(4)]);
+        assert!(!touch_holds("key.use"));
+        assert!(drain_items(view, true, false, 4, || false).is_empty());
     }
 
     #[test]

@@ -120,6 +120,12 @@ effects, background and return, paused playback, and travel into new chunks.
 
 ### Touch controls
 
+In a world, tap one of the nine visible hotbar slots to equip it. Touch,
+Buttons and Hybrid all support direct selection. The arrows still cycle slots.
+A finger that starts on a slot must lift on that slot. Moving off it cancels
+the selection. Camera drags across the hotbar stay camera drags. Move custom
+buttons off the hotbar in the layout editor if they cover a slot.
+
 On iOS, Quit on the title screen returns to the RustCraft launcher. Use
 Save and Quit in a local world before leaving. The title shortcut keeps the
 game process loaded and does not close a world or terminate iOS.

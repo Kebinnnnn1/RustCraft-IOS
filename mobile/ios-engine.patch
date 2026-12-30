@@ -696,7 +696,7 @@
  }
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -596,14 +596,269 @@
+@@ -596,14 +596,274 @@
      }
  }
 
@@ -826,6 +826,11 @@
 +                    }
 +                }
 +                Event::Use => {}
++                Event::Hotbar(slot) => {
++                    if self.screen == Screen::Playing && self.title.is_none() && self.captured {
++                        let _ = self.select_hotbar_slot(slot);
++                    }
++                }
 +                Event::Wheel(lines) => self.window_event(
 +                    event_loop,
 +                    id,
@@ -1422,7 +1427,27 @@
          Some((self.eye_position()?, pick_view_vector(self.yaw, self.pitch)))
      }
      /// `Player.blockInteractionRange`: the block pick's and mining's reach.
-@@ -11491,6 +11495,15 @@
+@@ -5323,6 +5327,8 @@
+         batch
+     }
+     fn hud_layers_into(&mut self, size: [u32; 2], batch: &mut HudBatch) {
++        #[cfg(target_os = "ios")]
++        crate::ios_input::clear_hotbar();
+         self.input_hud_begin();
+         if self.title.is_some() {
+             self.flush_skin_atlas();
+@@ -5545,6 +5551,10 @@
+                     };
+                     draws.clear();
+                     hud_layout::hotbar_into(wi, hi, &inputs, &mut draws);
++                    #[cfg(target_os = "ios")]
++                    if g.screen == Screen::Playing && g.title.is_none() && g.captured {
++                        crate::ios_input::show_hotbar(hud_layout::hotbar_origin(wi, hi), [wi, hi]);
++                    }
+                     batch.stock_hotbar_origin =
+                         Some(hud_layout::hotbar_origin(wi, hi).map(|v| v as f32));
+                     hud_layout::paint_with_scratch(batch, &g.gui.atlas, &draws, &mut glyph_scratch);
+@@ -11491,6 +11501,15 @@
                              let settled =
                                  self.screen == Screen::Playing && !self.streaming.terrain_loading();
                              if !exporting && let Some(presented) = presented_elapsed {
