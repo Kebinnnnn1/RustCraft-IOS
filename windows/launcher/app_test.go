@@ -259,7 +259,7 @@ func TestPinnedDownloadAndUpdates(t *testing.T) {
 	if _, e := updates(ctx); e == nil {
 		t.Fatal("accepted a release without the Windows executable")
 	}
-	body = `{"target_commitish":"` + revision + `","assets":[{"name":"RustCraft-x64.exe"},{"name":"RustCraft-arm64.exe"}]}`
+	body = releaseJSON(t)
 	u, e := updates(ctx)
 	must(t, e)
 	if !u.Current {

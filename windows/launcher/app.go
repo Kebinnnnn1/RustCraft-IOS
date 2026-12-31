@@ -23,10 +23,11 @@ var revision = "798abd42a58bcbf8cc2de9c06d41604d065af35c"
 var join = filepath.Join
 
 type Config struct {
-	Minecraft      string
-	Profile        string
-	Enabled        bool
-	MinimizeToTray bool
+	Minecraft       string
+	Profile         string
+	Enabled         bool
+	MinimizeToTray  bool
+	MicrophoneGrant string
 }
 type Request struct {
 	Offset                                                int
@@ -44,6 +45,7 @@ type State struct {
 }
 type App struct {
 	catalog     packPage
+	restart     func(string, string) error
 	gameRunning func(bool)
 	root        string
 	programs    string
@@ -172,10 +174,23 @@ func (a *App) run(ctx context.Context, r Request) (any, error) {
 	switch r.Action {
 	case "state":
 		return a.state(r), nil
+	case "microphone":
+		c := a.config
+		c.MicrophoneGrant = ""
+		if r.Enabled {
+			digest, err := a.suiteDigest()
+			if err != nil {
+				return nil, err
+			}
+			c.MicrophoneGrant = digest
+		}
+		return nil, a.save(c)
 	case "tray":
 		c := a.config
 		c.MinimizeToTray = r.Enabled
 		return nil, a.save(c)
+	case "packDetails":
+		return a.packDetails(ctx, r.Name)
 	case "searchPacks":
 		return a.searchPacks(ctx, r.Name, r.Offset)
 	case "installPack":
@@ -226,6 +241,8 @@ func (a *App) run(ctx context.Context, r Request) (any, error) {
 			return nil, ctx.Err()
 		}
 		return nil, err
+	case "installUpdate":
+		return nil, a.installUpdate(ctx, r.Name)
 	case "updates":
 		return updates(ctx)
 	case "download":
@@ -267,6 +284,7 @@ func (a *App) play(r Request) (result error) {
 	a.progress("Game running. Close Horizon to resume managing your files.", -1)
 	cmd := exec.Command(a.program("horizon-client.exe"), args...)
 	cmd.Dir = a.root
+	cmd.Env = append(os.Environ(), "RUSTCRAFT_SUITE_MIC="+a.microphonePermission())
 	cmd.Stdout = log
 	cmd.Stderr = log
 	a.setupCmd(cmd)

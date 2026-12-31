@@ -61,8 +61,9 @@ Horizon preparation fails. Minecraft files are never bundled in the executable.
   (.hmod), resource packs or a shader in the list. Native mods require a custom build.
   Data packs install into the selected save's datapacks folder. Horizon controls
   activation inside that world. Archive removes content from the active folder.
-- **Downloads** searches Modrinth for Minecraft 26.4 resource packs. Choose a
-  pack and confirm the download. RustCraft checks the stable release ZIP against
+- **Downloads** searches Modrinth for Minecraft 26.4 resource packs. Click a
+  thumbnail or title to read the full description. Only Modrinth-hosted images
+  are loaded. Choose **Download** and confirm the download. RustCraft checks the stable release ZIP against
   its size and SHA-512, then validates the archive before adding it to **Library →
   Resource packs**. Enable it there. Some packs require Java-only features
   that Horizon does not implement. Java mods are excluded.
@@ -71,6 +72,14 @@ Horizon preparation fails. Minecraft files are never bundled in the executable.
   launcher again for the same game folder to restore the running window.
   While the game runs, minimizing or closing that window returns it to the
   tray. The launcher reappears when the game exits.
+- **Play → Workspace → RustCraft Suite microphone** grants microphone access
+  to the enabled RustCraft Suite package. This is optional and off by default.
+  Only grant access to a trusted package. If you change the package, turn
+  the switch off and on again to grant access to the new copy. The voice
+  feature also requires a compatible server and in-game voice settings.
+  Windows must allow microphone access for desktop applications. The game
+  uses the default input device and sends speech through the server.
+  Anyone operating that server could hear or record it.
 - **Worlds** lists saves with level.dat. Import a folder, launch a save directly,
   create a backup or archive a world. To restore, open Archive and import the
   saved folder under its timestamp. Existing saves are never merged.
@@ -79,10 +88,13 @@ Horizon preparation fails. Minecraft files are never bundled in the executable.
 - **Performance** is off by default. Opt in to temporarily change FPS, VSync,
   render distance, simulation distance, 3D scale and dynamic resolution. Other
   settings remain under Horizon's control. Disabling profiles leaves them alone.
-- **Updates** checks the latest GitHub Release on demand.
-  Open the release and download the matching Windows executable.
-  Close the game and launcher and replace just the downloaded executable.
-  The next launch repairs or updates the bundled files while preserving your data.
+- **Updates → Check for updates → Update & restart** installs a newer release
+  in place. Close the game first. RustCraft checks the GitHub asset size,
+  SHA-256, Windows architecture and bundled game files before replacing the
+  launcher. The launcher folder must be writable. Cancelling the download
+  leaves your EXE intact. If starting the new EXE fails, RustCraft attempts
+  to restore the previous one. Your worlds, packs and settings stay in place.
+  Older launchers that only open GitHub need one manual upgrade to this build.
 
 Check .rustcraft/prepare.log or .rustcraft/last-launch.log for errors. Keep
 the .rustcraft directory when updating, including any pending settings recovery.
@@ -102,7 +114,7 @@ launcher, checks the PE architecture and runs the executable's `--verify-bundle`
 self-test in a temporary folder. The upload step uses `archive: false` to deliver
 one directly downloadable executable for each selected architecture.
 
-For a local build, install Git, Go 1.25 or later, Python 3.11 or later, Visual Studio C++ Build
+For a local build, install Git, Go 1.26 or later, Python 3.11 or later, Visual Studio C++ Build
 Tools with the Windows SDK and Rustup for the native MSVC host. From a short
 checkout path, run these PowerShell commands.
 

@@ -17,8 +17,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"time"
 )
 
@@ -301,38 +299,4 @@ func (a *App) prepare(ctx context.Context, managed, effects bool) error {
 	}
 	a.progress("Ready to play", 1)
 	return nil
-}
-
-type Update struct {
-	SHA, Date, Title string
-	Current          bool
-}
-
-func updates(ctx context.Context) (Update, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	body, e := fetch(ctx, "https://api.github.com/repos/"+repo+"/releases/latest", "api.github.com")
-	if e != nil {
-		return Update{}, e
-	}
-	defer body.Close()
-	var release struct {
-		SHA    string `json:"target_commitish"`
-		Title  string `json:"name"`
-		Date   string `json:"published_at"`
-		Assets []struct{ Name string }
-	}
-	if err := json.NewDecoder(io.LimitReader(body, 2<<20)).Decode(&release); err != nil {
-		return Update{}, err
-	}
-	name := "RustCraft-x64.exe"
-	if runtime.GOARCH == "arm64" {
-		name = "RustCraft-arm64.exe"
-	}
-	for _, asset := range release.Assets {
-		if asset.Name == name && validHash(release.SHA) {
-			return Update{release.SHA, strings.Split(release.Date, "T")[0], release.Title, revision == release.SHA}, nil
-		}
-	}
-	return Update{}, errors.New("No compatible Windows release found")
 }

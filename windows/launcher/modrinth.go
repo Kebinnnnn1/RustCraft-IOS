@@ -24,6 +24,7 @@ const pageSize = 12
 var projectID = regexp.MustCompile("^[a-zA-Z0-9]{1,32}$")
 
 type packHit struct {
+	Icon                       string `json:"icon_url"`
 	ID                         string `json:"project_id"`
 	Type                       string `json:"project_type"`
 	Title, Author, Description string
@@ -70,6 +71,9 @@ func (a *App) searchPacks(ctx context.Context, query string, offset int) (packPa
 	page := packPage{Query: query, Offset: offset, Hits: []packHit{}, More: offset+pageSize < result.Total}
 	for _, p := range result.Hits {
 		if p.Type == "resourcepack" && projectID.MatchString(p.ID) {
+			if !packImage(p.Icon) {
+				p.Icon = ""
+			}
 			page.Hits = append(page.Hits, p)
 		}
 	}

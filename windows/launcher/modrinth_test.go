@@ -137,3 +137,64 @@ func TestCancelledPicker(t *testing.T) {
 		must(t, err)
 	}
 }
+
+func TestDescriptionAndIconSafety(t *testing.T) {
+	a := fixture(t)
+	a.catalog.Hits = []packHit{{ID: "abc", Type: "resourcepack"}}
+	old := httpClient
+	defer func() { httpClient = old }()
+	httpClient = &http.Client{Transport: fakeTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != modrinthAPI || r.URL.Path != "/v2/project/abc" {
+			t.Fatal(r.URL)
+		}
+		body := `{"project_type":"resourcepack","id":"abc","body":"# Title\n\nA **full** description\n\n<img src='https://cdn.modrinth.com/data/abc/a.png' onerror='attack()'><script>attack()</script><a href='javascript:attack()'>more</a><img src='https://evil.example'>" }`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	if _, err := a.packDetails(t.Context(), "another"); err == nil {
+		t.Fatal("unknown project")
+	}
+	body, err := a.packDetails(t.Context(), "abc")
+	must(t, err)
+	for _, bad := range []string{"evil", "<script", "attack", "onerror", "href"} {
+		if strings.Contains(body, bad) {
+			t.Fatal(body)
+		}
+	}
+	for _, ok := range []string{"<h1>Title", "<strong>full", "https://cdn.modrinth.com/data/abc/a.png", "more"} {
+		if !strings.Contains(body, ok) {
+			t.Fatal(body)
+		}
+	}
+	for _, raw := range []string{"javascript:alert(1)", "http://cdn.modrinth.com/data/x", "https://cdn.modrinth.com@evil.example/data/"} {
+		if packImage(raw) {
+			t.Fatal(raw)
+		}
+	}
+}
+
+func TestMicrophoneGrant(t *testing.T) {
+	a := fixture(t)
+	enable := Request{Action: "microphone", Enabled: true}
+	if _, err := a.run(t.Context(), enable); err == nil || a.microphonePermission() != "0" {
+		t.Fatal("granted without suite")
+	}
+	path := a.path("horizon-mods", "suite.hmod")
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	entry, err := z.Create("horizon-mod.toml")
+	must(t, err)
+	_, err = io.WriteString(entry, "id = \"rustcraft_suite\"\nname = \"Suite\"\n")
+	must(t, err)
+	must(t, z.Close())
+	put(t, path, buf.String())
+	put(t, a.path(mods), "mod.rustcraft_suite:true\n")
+	_, err = a.run(t.Context(), enable)
+	must(t, err)
+	if a.microphonePermission() != "1" {
+		t.Fatal("grant missing")
+	}
+	put(t, path, buf.String()+"changed")
+	if a.microphonePermission() != "0" {
+		t.Fatal("grant carried over to modified package")
+	}
+}

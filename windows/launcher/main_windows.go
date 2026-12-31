@@ -143,6 +143,10 @@ func main() {
 		notice(e.Error())
 		return
 	}
+	if err := finishUpdate(exe); err != nil {
+		notice(err.Error())
+		return
+	}
 	local, e := os.UserCacheDir()
 	if e != nil {
 		notice(e.Error())
@@ -168,6 +172,7 @@ func main() {
 		return
 	}
 	if runtimeZip != "" {
+		app.restart = restartUpdated
 		if err := app.installRuntime(runtimeZip); err != nil {
 			notice("RustCraft could not set up its game files. " + err.Error())
 			return
@@ -284,6 +289,10 @@ func main() {
 			}
 			b, _ := json.Marshal(reply)
 			w.Dispatch(func() {
+				if r.Action == "installUpdate" && e == nil {
+					w.Terminate()
+					return
+				}
 				busy = false
 				cancel = nil
 				w.Eval("window.receive(" + string(b) + ")")

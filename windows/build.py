@@ -37,6 +37,8 @@ def collect_setup(tree, output, arch, env):
         ("github.com/jchv/go-webview2", "webviewloader/sdk/LICENSE.txt"),
         ("github.com/jchv/go-winloader", "LICENSE.md"),
         ("golang.org/x/sys", "LICENSE"),
+        ("golang.org/x/net", "LICENSE"),
+        ("github.com/yuin/goldmark", "LICENSE"),
         ("github.com/pelletier/go-toml/v2", "LICENSE"),
     ]:
         directory = subprocess.check_output(["go", "list", "-m", "-f", "{{.Dir}}", dep],
@@ -85,7 +87,8 @@ def bundle_launcher(tree, runtime, arch, revision, env):
                         "-o", f"icon_windows_{goarch}.syso"], cwd=src, env=host, check=True)
         built = Path(temp) / output.name
         subprocess.run(["go", "build", "-tags", "bundled", "-trimpath", "-mod=readonly",
-                        "-buildvcs=false", "-ldflags", f"-s -w -H=windowsgui -X main.revision={revision}",
+                        "-buildvcs=false", "-ldflags", f"-s -w -H=windowsgui -X main.revision={revision} "
+                        f"-X main.buildNumber={env.get('GITHUB_RUN_NUMBER', '0')}",
                         "-o", str(built), "."], cwd=src, env=target, check=True)
         subprocess.run([sys.executable, tree / "tools/check_pe_arch.py", arch, built,
                         runtime / "horizon-client.exe", runtime / "horizon-prepare.exe",
@@ -114,6 +117,27 @@ FILES = [
 ]
 
 
+VOICE = ROOT / "windows" / "voice.rs"
+
+
+def stage_voice(tree):
+    """Add only the Windows input bridge, without changing Horizon's mod ABI."""
+    render = tree / "crates/horizon-client-render/src"
+    shutil.copyfile(VOICE, render / "rustcraft_voice.rs")
+    with (render / "lib.rs").open("a", encoding="utf8") as lib:
+        lib.write('\n#[cfg(all(windows, feature = "audio"))]\npub mod rustcraft_voice;\n')
+    service = tree / "crates/horizon-client/src/game/modding/native_config_files.rs"
+    code = service.read_text(encoding="utf8")
+    anchor = "    read_for(root, file, mod_id)"
+    if code.count(anchor) != 1:
+        raise ValueError("Horizon config service changed")
+    service.write_text(code.replace(anchor, '''    #[cfg(all(windows, feature = "audio"))]
+    if !root.bulk && mod_id == "rustcraft_suite" && file.as_str() == "rustcraft_suite/mic.frame" {
+        return Ok(horizon_client_render::rustcraft_voice::frame());
+    }
+''' + anchor), encoding="utf8")
+
+
 def prepare(archive):
     BASE.mkdir(exist_ok=True)
     patch = PATCH.read_bytes()
@@ -125,7 +149,7 @@ def prepare(archive):
         includes.append("--include=" + path)
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(BASE.resolve()))
     dest = BASE / ("windows-" + REV[:8] + "-" + hashlib.sha256(
-        patch + repr(FILES).encode()).hexdigest()[:12])
+        patch + repr(FILES).encode() + VOICE.read_bytes() + Path(__file__).read_bytes()).hexdigest()[:12])
     if not dest.exists():
         with tempfile.TemporaryDirectory(dir=BASE) as tmp:
             if archive is None:
@@ -137,6 +161,7 @@ def prepare(archive):
             shutil.unpack_archive(archive, tmp)
             tree = Path(tmp) / f"horizon-{REV}"
             subprocess.run(["git", "apply", *includes, PATCH], cwd=tree, env=env, check=True)
+            stage_voice(tree)
             tree.rename(dest)
     subprocess.run(["git", "apply", "--reverse", "--check", *includes, PATCH],
                    cwd=dest, env=env, check=True)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: https://cdn.modrinth.com; font-src data:; form-action 'none'; base-uri 'none'">
 <title>RustCraft</title>
 <style>
 @font-face{font-family:Arvo;font-weight:700;src:url("fonts/Arvo-Bold.ttf") format("truetype");font-display:swap}
@@ -77,6 +77,21 @@ dialog label.setup-option{display:flex;align-items:flex-start;gap:10px;color:var
 .pack-search{display:flex;gap:8px;margin:18px 0}
 .pack-search input{min-width:0;flex:1}
 .pack-results .row{align-items:flex-start}
+.cover,.pack-title{padding:0;background:transparent;color:inherit}
+.cover,.cover img{width:60px;height:60px;object-fit:cover;border-radius:12px;flex:none}
+.pack-title{font-weight:600;min-height:0;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.pack-title:hover{color:var(--orange);background:transparent;text-decoration:underline}
+.cover:hover{box-shadow:0 0 0 2px var(--orange)}
+dialog:has(.description){width:min(710px,90vw)}
+.description{margin-top:18px;max-height:55vh;overflow:auto;overflow-wrap:anywhere;line-height:1.65;padding-right:12px;user-select:text}
+.description p,.description pre{max-height:none;white-space:pre-wrap;overflow:visible;margin:10px 0}
+.description h1,.description h2,.description h3{font:600 18px Poppins,sans-serif;margin:18px 0 8px}
+.description img{max-width:100%;height:auto}
+.description ul,.description ol{padding-left:24px}
+.description summary{cursor:pointer;color:var(--orange)}
+.description blockquote{border-left:3px solid var(--orange);margin:12px 0;padding:0 14px}
+.description hr{border:0;border-top:1px solid #ffffff22;margin:18px 0}
+.description code{background:#0003;border-radius:4px;padding:2px 4px}
 .pack-results small{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .pack-results .meta{color:#ffb37e;font-size:12px;margin-top:6px}
 dialog .tools{margin-top:24px;justify-content:flex-end}
@@ -193,11 +208,11 @@ modal.oncancel=e=>{if(busy)e.preventDefault()}
 async function run(Action,args={},withJDK=false){
  if(busy)return
  busy=true
- let failure
+ let failure,details
  try{
-  if(['prepare','jdk','import','backup','play','updates','searchPacks','installPack'].includes(Action)){
-   const label={searchPacks:'Searching Modrinth',installPack:'Installing resource pack',jdk:'Installing JDK 25',prepare:args.Kind==='piston'?'Setting up Horizon':'Preparing Horizon',import:'Import content',backup:'Backing up world',play:'Starting Horizon',updates:'Checking releases'}[Action]
-   modal.innerHTML=`<div class="line"><h2 id="dialogTitle">${label}</h2><span id="percent"></span></div><progress max="1" aria-labelledby="dialogTitle"></progress><p id="progress" role="status">Please wait…</p>${['prepare','jdk','searchPacks','installPack'].includes(Action)?'<button id="stop">Cancel</button>':''}`
+  if(['prepare','jdk','import','backup','play','updates','installUpdate','packDetails','searchPacks','installPack'].includes(Action)){
+   const label={installUpdate:'Updating RustCraft',packDetails:'Loading description',searchPacks:'Searching Modrinth',installPack:'Installing resource pack',jdk:'Installing JDK 25',prepare:args.Kind==='piston'?'Setting up Horizon':'Preparing Horizon',import:'Import content',backup:'Backing up world',play:'Starting Horizon',updates:'Checking releases'}[Action]
+   modal.innerHTML=`<div class="line"><h2 id="dialogTitle">${label}</h2><span id="percent"></span></div><progress max="1" aria-labelledby="dialogTitle"></progress><p id="progress" role="status">Please wait…</p>${['prepare','jdk','installUpdate','packDetails','searchPacks','installPack'].includes(Action)?'<button id="stop">Cancel</button>':''}`
    if(Action==='play'&&s.Config.MinimizeToTray){
     modal.insertAdjacentHTML('beforeend','<button id="hideTray">Minimize to tray</button>')
     $('#hideTray').onclick=()=>window.desktop('__SESSION_KEY__',{Action:'hideTray'})
@@ -218,6 +233,8 @@ async function run(Action,args={},withJDK=false){
     }
     const result=await rpc({Action,...args})
     if(Action=='updates')latest=result
+    if(Action=='installUpdate')return
+    if(Action=='packDetails')details=result
     if(Action=='searchPacks'){catalog=result;installedPack=null;$('main').scrollTop=0}
     if(Action=='installPack')installedPack={id:args.Name,name:result}
     if(Action=='archive'||Action=='import')installedPack=null
@@ -233,8 +250,9 @@ async function run(Action,args={},withJDK=false){
   busy=false
   modal.close()
  }
+ if(!failure&&details!==undefined)showPack(catalog.Hits.find(p=>p.project_id===args.Name),details)
  if(failure)dialog('RustCraft',failure==='context canceled'?
-  (['installPack','searchPacks'].includes(Action)?'Modrinth request cancelled.':Action==='jdk'?'JDK download cancelled.':args.Kind==='piston'?'Preparation cancelled. Verified downloads will be reused next time.':'Preparation cancelled.'):failure)
+  (Action==='installUpdate'?'Update cancelled. Your launcher is unchanged.':['installPack','searchPacks','packDetails'].includes(Action)?'Modrinth request cancelled.':Action==='jdk'?'JDK download cancelled.':args.Kind==='piston'?'Preparation cancelled. Verified downloads will be reused next time.':'Preparation cancelled.'):failure)
 }
 document.onclick=e=>{
  const b=e.target.closest('button[data-id]')
@@ -274,6 +292,7 @@ function home(){
  ${section('Workspace',button('Library','Right',()=>go('Library'),'flat'))}
  ${rows(row('Worlds','Local worlds',s.Worlds.length+' saved',button('Manage','',()=>go('Worlds')),'world')+
  row('Servers','Multiplayer',s.Servers.length+' saved',button('Manage','',()=>go('Servers')),'server')+
+ row('Servers','RustCraft Suite microphone',s.Config.MicrophoneGrant?'Permission is tied to the approved package. Re-enable after updating the mod.':'Optional · Enable for push-to-talk in RustCraft Suite.',toggle(!!s.Config.MicrophoneGrant,microphone,'RustCraft Suite microphone'))+
  row('Cube','Minimize to tray','Hide RustCraft while playing. Click the tray icon or reopen RustCraft to restore it.',toggle(s.Config.MinimizeToTray,()=>run('tray',{Enabled:!s.Config.MinimizeToTray}),'Minimize to tray')))}`
 }
 function archive(Name,Kind){dialog('Move to archive?',Name+' will move out of the game folder into the local archive. You can import it again.','','Archive',()=>run('archive',{Kind,Name,World:world}))}
@@ -291,12 +310,31 @@ function library(){
 }
 function searchPacks(Name,Offset){run('searchPacks',{Name,Offset})}
 function resourceLibrary(){kind='resource';go('Library')}
+function packArt(p){
+ return p.icon_url?`<img loading="lazy" referrerpolicy="no-referrer" alt="" src="${esc(p.icon_url)}">`:tile('Library','server')
+}
+document.addEventListener('error',e=>{
+ if(e.target.matches?.('.cover img'))e.target.outerHTML=tile('Library','server')
+},true)
+function installPack(p){
+ dialog('Download resource pack?',p.Title+' by '+p.Author+' will be checked and added to your Library. Enable it there when ready.','','Download',()=>run('installPack',{Name:p.project_id}))
+}
+function showPack(p,body){
+ const done=installedPack?.id===p.project_id
+ modal.innerHTML=`<div class="line"><div class="cover">${packArt(p)}</div><div class="grow"><h2 id="dialogTitle">${esc(p.Title)}</h2><small>${esc(p.Author)} · ${Number(p.Downloads).toLocaleString()} downloads</small></div></div>
+ <article class="description" tabindex="0">${body||esc(p.Description)}</article>
+ <div class="tools"><button id="dismiss">Close</button><button id="getPack" class="primary">${done?'In Library':'Download'}</button></div>`
+ $('#dismiss').onclick=()=>modal.close()
+ $('#getPack').onclick=()=>{modal.close();done?resourceLibrary():installPack(p)}
+ modal.showModal()
+}
 function downloads(){
  const hits=catalog?.Hits||[], offset=catalog?.Offset||0, query=catalog?.Query||''
  const list=hits.map(p=>{
   const done=installedPack?.id===p.project_id
-  const install=()=>dialog('Download resource pack?',p.Title+' by '+p.Author+' will be checked and added to your Library. Enable it there when ready.','','Download',()=>run('installPack',{Name:p.project_id}))
-  return `<div class="row">${tile('Library','server')}<div class="grow"><b>${esc(p.Title)}</b><small>${esc(p.Description)}</small><div class="meta">${esc(p.Author)} · ${Number(p.Downloads).toLocaleString()} downloads</div></div>${done?button('In Library','Check',resourceLibrary,'flat'):button('Download','Cloud',install)}</div>`
+  const details=()=>run('packDetails',{Name:p.project_id})
+  const art=button(packArt(p),'',details,'cover','View description of '+p.Title)
+  return `<div class="row">${art}<div class="grow">${button(esc(p.Title),'',details,'pack-title')}<small>${esc(p.Description)}</small><div class="meta">${esc(p.Author)} · ${Number(p.Downloads).toLocaleString()} downloads</div></div>${done?button('In Library','Check',resourceLibrary,'flat'):button('Download','Cloud',()=>installPack(p))}</div>`
  }).join('')
  const pages=button('Previous','',()=>searchPacks(query,offset-12),'flat','',offset===0)+button('Next','Right',()=>searchPacks(query,offset+12),'flat','',!catalog?.More)
  return `<div class="line"><h2>Modrinth</h2>${button('Resource packs','Library',resourceLibrary,'flat')}</div>
@@ -336,11 +374,19 @@ function performance(){
  button(`<div class="line"><b>${name}</b>${c.Enabled&&c.Profile==name?icon('Check'):''}</div><small>${desc}</small><div class="details"><span>${fps} FPS cap</span><span>${d} chunks</span><span>${scale==100?'100% fixed':scale+'–100% dynamic'}</span><span>Simulation ${sim}</span></div>`,'',()=>set(true,name),'profile '+(c.Enabled&&name==c.Profile?'selected':''))).join('')}</fieldset>
  <p>Profiles turn off VSync while active. Dynamic resolution adjusts the 3D view and keeps the interface sharp. Actual FPS depends on your hardware and shader pack.</p>`
 }
+function microphone(){
+ if(s.Config.MicrophoneGrant)return run('microphone',{Enabled:false})
+ dialog('Allow microphone access?','Only grant access to a trusted RustCraft Suite package. Enable push-to-talk in the Voice menu and hold V to send audio through the game server. Only use servers you trust.','','Allow',()=>run('microphone',{Enabled:true}))
+}
+function installUpdate(){
+ const tag=latest.Tag
+ dialog('Update & restart?',latest.Title+' · '+(latest.Size/1e6).toFixed(1)+' MB. RustCraft will verify the download, replace this launcher and reopen it. Your worlds, settings and packs stay in place.','','Update & restart',()=>run('installUpdate',{Name:tag}))
+}
 function updates(){
  return rows(row('Cube','RustCraft for Windows','Horizon 26.4 · Client '+s.Revision.slice(0,8),button('Check for updates','Refresh',()=>run('updates'),'primary')))+
- section('Windows releases',button('View on GitHub','Right',()=>run('download'),'flat'))+(latest?rows(row('Updates',latest.Current?'Current build':'Different build available',latest.Title+' · '+latest.Date+' · '+latest.SHA.slice(0,8),button('Open release','Right',()=>run('download')))):
+ section('Windows releases',button('View on GitHub','Right',()=>run('download'),'flat'))+(latest?rows(row('Updates',latest.Current?'Current build':latest.Available?'Update available':'No newer release',latest.Title+' · '+latest.Date+' · '+latest.SHA.slice(0,8),latest.Available?button('Update & restart','Updates',installUpdate,'primary'):'')):
  empty('Updates','Check on demand','Compare your client with the latest Windows release on GitHub.'))+
- '<p class="fine">Download the x64 or ARM64 executable from GitHub Releases. Close Horizon and RustCraft, then replace the launcher in the same folder. Your game data stays in place.</p>'
+ '<p class="fine">RustCraft checks GitHub Releases for your Windows architecture. Downloads are verified before installation. Keep the launcher in a writable folder.</p>'
 }
 function render(){
  const sectionKey=tab==='Library'?tab+kind:tab
