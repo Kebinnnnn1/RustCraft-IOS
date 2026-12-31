@@ -5,13 +5,77 @@ Use x64 for Intel and AMD PCs or ARM64 for Windows on Arm. The client uses
 Horizon’s desktop graphics backend selection, audio output and keyboard,
 mouse and controller support. It needs a GPU and driver supported by Horizon.
 
-## Build
+## Play on Windows
+
+1. Download **RustCraft-x64.exe** for Intel or AMD, or **RustCraft-arm64.exe**
+   for Windows on Arm. One file contains the launcher, Horizon client, WebAssembly
+   support, preparation tools and license notices.
+2. If upgrading a Build 27 folder, close the game and put the new executable
+   beside `horizon-client.exe` and `horizon-prepare.exe`. Leave those files and the
+   rest of the folder in place so RustCraft continues to use that folder for saves,
+   packs, options and prepared resources.
+3. Double-click the downloaded executable. New installations keep game data under
+   `%LOCALAPPDATA%\RustCraft\Game`. Use **Open folder** in Play to find it.
+   RustCraft unpacks and verifies its own files in `.rustcraft/runtime-<arch>`
+   inside the game folder. Windows may prompt you to install the
+   [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+   If **Play game** appears, skip preparation.
+4. Before the first preparation, install [JDK 25](https://adoptium.net/temurin/releases/?version=25&os=windows&package=jdk)
+   with PATH or JAVA_HOME enabled, then reopen RustCraft.
+5. Minecraft Java Edition owners can choose either source.
+   - **Download & prepare** fetches the pinned 26.4 client and server, Windows
+     libraries, language files, sound effects and other required assets from
+     Mojang's Piston service and official file hosts. Allow about 380 MB for a
+     fresh download plus disk space for the prepared resources. If a local
+     installation is detected, use **Download files** in the Mojang Piston row.
+   - **Prepare game** uses an existing installation, including music and records.
+     Use **Choose folder** if your 26.4 installation is outside %APPDATA%\.minecraft.
+     If Horizon is already prepared, use **Use local files** to switch sources.
+6. Click **Play game**. Quit the game before editing files. The launcher stays
+   available after play. If you close it mid-game, it finishes restoring any temporary
+   settings after Horizon exits.
+
+### Resuming and repairing
+
+Cancel setup at any point and start it again to reuse verified files. RustCraft
+checks the Mojang metadata against pinned hashes and checks each downloaded
+file before caching it under `.rustcraft`. **Verify & repair** rebuilds prepared
+resources from the cache and downloads missing or damaged files. The old set
+stays in place until preparation succeeds. Check `.rustcraft/prepare.log` if
+Horizon preparation fails. Minecraft files are never bundled in the executable.
+
+## Manage your game
+
+- **Library** imports multiple files or a folder. Enable trusted Horizon mods
+  (.hmod), resource packs or a shader in the list. Native mods require a custom build.
+  Data packs install into the selected save's datapacks folder. Horizon controls
+  activation inside that world. Archive removes content from the active folder.
+- **Worlds** lists saves with level.dat. Import a folder, launch a save directly,
+  create a backup or archive a world. To restore, open Archive and import the
+  saved folder under its timestamp. Existing saves are never merged.
+- **Servers** reads and edits the game's servers.dat. Add, edit, remove or join
+  a server. This version does not supply a Microsoft session for online-mode servers.
+- **Performance** is off by default. Opt in to temporarily change FPS, VSync,
+  render distance, simulation distance, 3D scale and dynamic resolution. Other
+  settings remain under Horizon's control. Disabling profiles leaves them alone.
+- **Updates** checks the latest successful Windows workflow on main on demand.
+  Open the build and download the matching artifact from GitHub while signed in.
+  Close the game and launcher and replace just the downloaded executable.
+  The next launch repairs or updates the bundled files while preserving your data.
+
+Check .rustcraft/prepare.log or .rustcraft/last-launch.log for errors. Keep
+the .rustcraft directory when updating, including any pending settings recovery.
+
+## Build from source
 
 Run **Actions → RustCraft Windows client → Run workflow** and select x64,
 arm64 or both. The workflow runs manually, separately from the iPhone build.
-Download the matching artifact and extract it before launching.
+Each Windows job builds the client and preparer from source, compiles the
+launcher, checks the PE architecture and runs the executable's `--verify-bundle`
+self-test in a temporary folder. The upload step uses `archive: false` to deliver
+one directly downloadable executable for each selected architecture.
 
-For a local build, install Git, Python 3.11 or later, Visual Studio C++ Build
+For a local build, install Git, Go 1.25 or later, Python 3.11 or later, Visual Studio C++ Build
 Tools with the Windows SDK and Rustup for the native MSVC host. From a short
 checkout path, run these PowerShell commands.
 
@@ -21,23 +85,13 @@ rustup default stable
 python windows/build.py
 ```
 
-The output is under `local-build/RustCraft-Windows-x86_64` or
-`local-build/RustCraft-Windows-aarch64`. Use `--prepare-only` to stage the pinned
+The launcher embeds Arvo Bold and Poppins Regular, SemiBold and Bold for offline use. Transitions respect the Windows animation setting. Their SIL Open Font License files ship in `Launcher-Licenses`. The window and Explorer icons use the same rounded cube from `launcher/logo.svg`, exported as `launcher/RustCraft.ico` at ten sizes.
+
+The output is `local-build/RustCraft-x64.exe` or
+`local-build/RustCraft-arm64.exe`. Use `--prepare-only` to stage the pinned
 source without compiling. Use `--archive PATH` to provide the matching source zip.
 The script verifies the source SHA-256 and applies only the selected engine files
 from the shared patch. It keeps the upstream desktop Cargo workspace and lockfile.
-
-## Play
-
-Use a separate, writable folder. With JDK 25 and your own Minecraft Java
-26.4 installation and matching server jar, run the following from the extracted
-folder. Adjust the paths if needed. No game assets are bundled.
-
-```powershell
-.\horizon-prepare.exe --prepare --minecraft-dir "$env:APPDATA\.minecraft" --server-jar "$env:USERPROFILE\Downloads\server.jar"
-.\horizon-prepare.exe sounds --minecraft-dir "$env:APPDATA\.minecraft"
-.\horizon-client.exe --resources "$PWD\.local\horizon-client\26.4"
-```
 
 ## Performance and validation
 
