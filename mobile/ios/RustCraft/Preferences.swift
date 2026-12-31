@@ -258,7 +258,7 @@ struct PerformancePage: View {
                     }.font(.footnote.monospacedDigit())
                 }
                 Toggle("Adapt to device temperature", isOn: $adaptive)
-                Text("When warm, reduces chunk work and caps 3D resolution at 85%. Serious heat limits it to 70% and 30 FPS. Critical heat limits it to 55% and 20 FPS. Menus stay sharp. Quality returns in stages as you cool down.")
+                Text("When warm, reduces chunk work and caps 3D resolution at 85%, or 75% if GPU demand stays high. Serious heat limits it to 70% and 30 FPS. Critical heat limits it to 55% and 20 FPS. Menus stay sharp. Quality returns in stages as you cool down.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Toggle("Show gameplay diagnostics", isOn: $showStats)
                 if showStats { FrameReadout() }
@@ -286,9 +286,9 @@ struct PerformancePage: View {
                     Text("Uses Horizon’s default resolution, frame rate, render distance, particles and texture budget.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
-                    choices(profile.dynamic ? "Minimum world resolution" : "World resolution", $profile.scale, [50, 60, 65, 75, 80, 85, 100], suffix: "%")
+                    choices(profile.dynamic && profile.scale != 100 ? "Minimum world resolution" : "World resolution", $profile.scale, [50, 60, 65, 75, 80, 85, 100], suffix: "%")
                     Toggle("Dynamic resolution", isOn: $profile.dynamic)
-                    Text(profile.dynamic ? "Horizon adjusts the world up to 100% to target your frame rate. Menus stay sharp." : "Lower values reduce the number of pixels drawn in the world.")
+                    Text(profile.dynamic ? "At 100%, Horizon adjusts the world from 70% to 100%. Lower choices set the minimum. Menus stay sharp." : "Lower values reduce the number of pixels drawn in the world.")
                         .font(.footnote).foregroundStyle(.secondary)
                     choices("Frame rate limit", $profile.fps, [30, 60] + (UIScreen.main.maximumFramesPerSecond >= 120 ? [120] : []), suffix: " FPS")
                     Stepper("Render distance · \(profile.chunks) chunks", value: $profile.chunks, in: 2...16)

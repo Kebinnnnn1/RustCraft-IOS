@@ -1,0 +1,43 @@
+name: RustCraft Windows client
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        type: choice
+        description: Native Windows architecture
+        options: [x64, arm64, both]
+        default: x64
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.architecture == 'both' && '["x64","arm64"]' || format('["{0}"]', inputs.architecture)) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Rust and WebAssembly tools
+        run: |
+          rustup toolchain install stable --profile minimal --component rust-src --target wasm32-unknown-unknown
+          rustup default stable
+      - name: Build native client and resource preparer
+        run: python windows/build.py
+      - name: Check Windows architecture
+        shell: pwsh
+        run: |
+          $tree = Get-Item local-build/windows-*
+          $folder = Get-Item local-build/RustCraft-Windows-*
+          python "$tree/tools/check_pe_arch.py" "${{ matrix.arch }}" "$folder/horizon-client.exe" "$folder/horizon-prepare.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustCraft-Windows-${{ matrix.arch }}
+          path: local-build/RustCraft-Windows-*/
+          if-no-files-found: error

@@ -40,6 +40,7 @@ struct State {
     first_frame: bool,
     drained_on_redraw: bool,
     launcher: bool,
+    covered_tick: Option<std::time::Instant>,
     orientation: Option<bool>,
     queue: Vec<Event>,
 }
@@ -119,6 +120,37 @@ pub(crate) fn touch_holds(mapping: &str) -> bool {
 
 pub(crate) fn launcher_visible() -> bool {
     STATE.with_borrow(|s| s.launcher)
+}
+
+// UIKit can wake winit early. Keep one deadline across unrelated UI events.
+pub(crate) fn covered_tick(now: std::time::Instant) -> (bool, std::time::Instant) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(deadline) = s.covered_tick.filter(|&t| t > now) {
+            return (false, deadline);
+        }
+        let next = now + std::time::Duration::from_millis(50);
+        s.covered_tick = Some(next);
+        (true, next)
+    })
+}
+
+#[test]
+fn covered_world_ignores_early_wakes_and_does_not_burst_after_sleep() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    submit(6, 0, 0., 0.);
+    let next = now + Duration::from_millis(50);
+    assert_eq!(covered_tick(now), (true, next));
+    assert_eq!(covered_tick(now + Duration::from_millis(10)), (false, next));
+    assert!(covered_tick(next).0);
+    let late = next + Duration::from_secs(3);
+    assert!(covered_tick(late).0);
+    assert!(!covered_tick(late).0);
+    submit(6, 1, 0., 0.);
+    assert!(!launcher_visible());
+    submit(6, 0, 0., 0.);
+    assert!(covered_tick(late).0);
+    submit(6, 1, 0., 0.);
 }
 
 fn take_orientation() -> Option<bool> {
@@ -219,6 +251,7 @@ pub fn submit(kind: u32, mask: u32, x: f64, y: f64) {
         if kind == 6 {
             s.reset();
             s.launcher = mask == 0;
+            s.covered_tick = None;
             s.orientation = Some(!s.launcher);
             return;
         }
@@ -508,6 +541,27 @@ mod tests {
     }
 
     #[test]
+    fn hotbar_bottom_inset_taps_reach_the_next_input_drain_once() {
+        let view = std::ptr::null_mut();
+        drain(view, true);
+        // Landscape 12 Pro Max, with the lower 21 points outside the safe area.
+        for (width, height) in [(556, 257), (695, 321), (926, 428)] {
+            let left = width / 2 - 91;
+            show_hotbar([left, height - 22], [width, height]);
+            for slot in 0..9 {
+                let x = 926. * f64::from(left + 11 + slot * 20) / f64::from(width);
+                let hit = hotbar_slot(x / 926., 417. / 428.);
+                assert_eq!(hit, slot);
+                submit(12, hit as u32, 0., 0.);
+                submit(0, 0, 0., 0.);
+                assert_eq!(drain(view, true), [Event::Hotbar(slot as u8)]);
+                assert!(drain(view, true).is_empty());
+            }
+        }
+        clear_hotbar();
+    }
+
+    #[test]
     fn hotbar_is_gameplay_only_and_never_an_item_tap() {
         let view = std::ptr::null_mut();
         drain(view, false);
@@ -729,6 +783,7 @@ fn disabled_profile_cancels_queued_settings() {
 struct Load {
     gpu_ms: f32,
     gpu_busy: bool,
+    warm_pressure: u16,
     cpu_ms: f32,
     busy: bool,
     recovery_frames: u16,
@@ -757,6 +812,7 @@ pub(crate) fn observe_load(cpu: f32, fps: u32) {
         if remaining == 1 {
             let next = HEAT.get().saturating_sub(1).max(REQUESTED_HEAT.get());
             HEAT.set(next);
+            if next == 0 { LOAD.with_borrow_mut(|l| l.warm_pressure = 0); }
             if next > REQUESTED_HEAT.get() { COOLING.set(COOLING_FRAMES); }
         }
     }
@@ -787,6 +843,21 @@ pub(crate) fn streaming_budget() -> (usize, u64) {
     (sections.min(SECTION_LIMIT.get()).min(cap), micros.min(time))
 }
 
+// The queue ceiling bounds retained meshes, not the cost of preparing a
+// burst of new region snapshots. Spread refills over roughly four updates
+// in play. World entry can still fill the queue immediately.
+pub(crate) fn mesh_batch_limit(capacity: usize, playing: bool) -> usize {
+    if playing { capacity.div_ceil(4) } else { capacity }
+}
+
+#[test]
+fn mesh_refills_preserve_entry_capacity_and_make_progress_under_pressure() {
+    for (capacity, batch) in [(64, 16), (48, 12), (32, 8), (24, 6), (20, 5), (12, 3), (1, 1), (0, 0)] {
+        assert_eq!(mesh_batch_limit(capacity, false), capacity);
+        assert_eq!(mesh_batch_limit(capacity, true), batch);
+    }
+}
+
 #[test]
 fn streaming_recovers_without_reacting_to_one_hitch() {
     observe_load(90., 60);
@@ -810,8 +881,11 @@ const COOLING_FRAMES: u32 = 300;
 
 // A slower FPS target gives dynamic resolution more time per frame. Keep
 // those savings instead of spending them on extra pixels while hot.
+const WARM_FRAMES: u16 = 120;
+
 pub(crate) fn thermal_scale(scale: u32) -> u32 {
     match HEAT.get() {
+        1 if LOAD.with_borrow(|l| l.warm_pressure == WARM_FRAMES) => scale.min(75),
         1 => scale.min(85),
         2 => scale.min(70),
         3 => scale.min(55),
@@ -842,6 +916,7 @@ pub fn thermal(level: u32) {
     REQUESTED_HEAT.set(requested);
     if level == 4 || requested >= HEAT.get() {
         HEAT.set(requested);
+        if requested == 0 { LOAD.with_borrow_mut(|l| l.warm_pressure = 0); }
         COOLING.set(0);
     } else if COOLING.get() == 0 {
         COOLING.set(COOLING_FRAMES);
@@ -1308,7 +1383,17 @@ fn grid_pacing_follows_active_profile_and_vsync() {
 pub(crate) fn observe_gpu(sample: Option<f32>, fps: u32) {
     LOAD.with_borrow_mut(|load| {
         let slot = 1000. / frame_limit(fps.clamp(20, 120) as i32) as f32;
-        let ms = sample.filter(|v| v.is_finite() && *v >= 0.).unwrap_or(0.);
+        let valid = sample.filter(|v| v.is_finite() && *v >= 0.);
+        // Only actual GPU readings count. Latch until fully cool to avoid
+        // recreating render targets whenever the lower scale pays off.
+        if HEAT.get() == 1 && load.warm_pressure < WARM_FRAMES {
+            if valid.is_some_and(|ms| ms >= slot * 0.85) {
+                load.warm_pressure += 1;
+            } else {
+                load.warm_pressure = load.warm_pressure.saturating_sub(2);
+            }
+        }
+        let ms = valid.unwrap_or(0.);
         load.gpu_ms += (ms.min(slot * 2.) - load.gpu_ms) / 12.;
         if load.gpu_ms > slot * 0.9 { load.gpu_busy = true; }
         if load.gpu_ms < slot * 0.72 { load.gpu_busy = false; }
@@ -1401,4 +1486,29 @@ fn return_only_fires_once_per_keyboard_press() {
     for text in [None, Some(""), Some("/help"), Some("hi\nthere")] {
         assert!(!soft_return(text, true, false));
     }
+}
+
+#[test]
+fn warm_gpu_cap_needs_sustained_work_and_releases_after_cooling() {
+    for _ in 0..150 { observe_gpu(Some(18.), 60); }
+    thermal(1);
+    for _ in 0..150 { observe_gpu(None, 60); }
+    for _ in 0..119 { observe_gpu(Some(15.), 60); }
+    assert_eq!(thermal_scale(100), 85);
+    observe_gpu(Some(15.), 60);
+    assert_eq!(thermal_scale(100), 75);
+    assert_eq!(thermal_scale(60), 60);
+    for _ in 0..150 { observe_gpu(Some(5.), 60); }
+    assert_eq!(thermal_scale(100), 75);
+    thermal(0);
+    for _ in 0..COOLING_FRAMES { observe_load(2., 60); }
+    assert_eq!(thermal_scale(100), 100);
+    thermal(1);
+    assert_eq!(thermal_scale(100), 85);
+    for _ in 0..120 { observe_gpu(Some(16.), 60); }
+    thermal(4);
+    assert_eq!(thermal_scale(100), 100);
+    thermal(1);
+    assert_eq!(thermal_scale(100), 85);
+    thermal(4);
 }

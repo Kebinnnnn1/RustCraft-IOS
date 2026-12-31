@@ -225,7 +225,19 @@
      /// Section `key`'s quads in, from `mesh`; whether the section has them now, a section
      /// with no quads counting (there is nothing to draw). False when the arena had no room
      /// for them: the mesh is gone once the game frees it, so the section is remembered here
-@@ -9533,7 +9562,14 @@
+@@ -9145,6 +9174,11 @@
+             Some(size) => self.draw_scaled_frame(frame, size),
+             None => self.draw_frame(frame, None, self.output),
+         };
++        // A refused frame may have dropped the staged HUD commands.
++        #[cfg(any(target_os = "ios", windows))]
++        if !matches!(rendered, Ok(true)) {
++            self.hud.invalidate_vertices();
++        }
+         // As `render` answers the game below: a scaled screenshot's frame never reached the window.
+         let refusal = self.refusal.take();
+         self.not_drawn = NotDrawn::settle(self.not_drawn, refusal, &rendered, scaled.is_some());
+@@ -9533,7 +9567,14 @@
          let acquired = if fg {
              None
          } else {
@@ -241,7 +253,7 @@
          };
          self.last_wait = landed + queued + acquire.elapsed();
          // Inside the acquire's time already.
-@@ -14929,7 +14965,11 @@
+@@ -14929,7 +14970,11 @@
              if first_frame {
                  startup_step(format_args!("presenting the first frame"));
              }
@@ -253,7 +265,7 @@
              if self.hdr.is_some()
                  && let Some(marker) = self.hdr_marker.take()
              {
-@@ -16374,6 +16414,7 @@
+@@ -16374,6 +16419,7 @@
                  backend_order(api, "windows", "aarch64", true),
                  [Backends::default()]
              );
@@ -261,7 +273,7 @@
              assert_eq!(order(api, "macos", "aarch64"), [Backends::default()]);
          }
      }
-@@ -19097,3 +19138,30 @@
+@@ -19097,3 +19143,30 @@
          println!("{report}");
      }
  }
@@ -827,8 +839,8 @@
 +                }
 +                Event::Use => {}
 +                Event::Hotbar(slot) => {
-+                    if self.screen == Screen::Playing && self.title.is_none() && self.captured {
-+                        let _ = self.select_hotbar_slot(slot);
++                    if self.screen == Screen::Playing && self.title.is_none() && self.captured && self.player.is_some() && !self.spectator() && slot < 9 {
++                        self.hotbar_presses.push(usize::from(slot));
 +                    }
 +                }
 +                Event::Wheel(lines) => self.window_event(
@@ -971,7 +983,7 @@
          let size = self.options.window_size.map(f64::from);
          self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
          let attributes =
-@@ -620,10 +873,14 @@
+@@ -620,10 +880,14 @@
          self.unclaimed_window = agent_started && !self.options.offscreen;
          // `--offscreen` renders into a texture: its window would only show white.
          let window_step = startup::step("window.create");
@@ -988,7 +1000,7 @@
                  .with_visible(!self.options.offscreen)
                  .with_active(!agent_started),
          ) {
-@@ -652,7 +909,7 @@
+@@ -652,7 +916,7 @@
                  return;
              }
          }
@@ -997,10 +1009,15 @@
          self.window = Some(window);
          self.ime_allowed = false;
          self.ime_area = None;
-@@ -660,6 +917,32 @@
+@@ -660,6 +924,37 @@
          self.previous = Instant::now();
      }
      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
++        // Only idle synthesizes frames while the launcher owns the screen.
++        #[cfg(target_os = "ios")]
++        if matches!(&event, WindowEvent::RedrawRequested) && self.covered_world() {
++            return;
++        }
 +        // winit on iOS delivers RedrawRequested before AboutToWait. Drain
 +        // touch motion before the frame that consumes it, once per redraw.
 +        #[cfg(target_os = "ios")]
@@ -1030,7 +1047,7 @@
          let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
              && !self.scripted_run()
              && !self.unclaimed_window
-@@ -682,7 +957,7 @@
+@@ -682,7 +977,7 @@
                  PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
                  PhysicalKey::Unidentified(_) => None,
              };
@@ -1039,7 +1056,7 @@
              let layout_key = {
                  use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                  horizon_client::keybinds::layout_key_name(
-@@ -690,7 +965,7 @@
+@@ -690,7 +985,7 @@
                      &event.key_without_modifiers(),
                  )
              };
@@ -1048,7 +1065,7 @@
              let layout_key =
                  horizon_client::keybinds::layout_key_name(event.physical_key, &event.logical_key);
              let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
-@@ -752,6 +1027,25 @@
+@@ -752,6 +1047,36 @@
          }
      }
      fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1060,6 +1077,17 @@
 +            }
 +            if let Some(idle) = crate::ios_input::output_transition() {
 +                self.audio.phone_idle(idle);
++            }
++            if self.covered_world() {
++                let (due, deadline) = crate::ios_input::covered_tick(Instant::now());
++                if due {
++                    self.frame_drawn = false;
++                    self.idle(event_loop);
++                }
++                if self.covered_world() {
++                    event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
++                }
++                return;
 +            }
 +            // Don't animate the hidden title. In-world sessions still service
 +            // the network, closing saves and disconnects.
@@ -1447,7 +1475,70 @@
                      batch.stock_hotbar_origin =
                          Some(hud_layout::hotbar_origin(wi, hi).map(|v| v as f32));
                      hud_layout::paint_with_scratch(batch, &g.gui.atlas, &draws, &mut glyph_scratch);
-@@ -11491,6 +11501,15 @@
+@@ -8805,6 +8815,23 @@
+             }
+             LoadingOverlayPreview::Closing => None,
+         }
++    }
++
++    #[cfg(target_os = "ios")]
++    fn covered_world(&self) -> bool {
++        crate::ios_input::launcher_visible()
++            && self.title.is_none()
++            && self.player.is_some()
++            && self.pending_save.is_none()
++            && self.pending_entry.is_none()
++            && self.pack_reload.is_none()
++            && !self.pending_pack_reload
++            && self.client_quit.get() == ClientQuit::Running
++            && self.integrated_starting.is_none()
++            && self.error.is_none()
++            && self.pending_render_capture.is_none()
++            && !self.scripted_run()
++            && !self.options.paced_by_split
+     }
+
+     fn render(&mut self) -> Result<bool> {
+@@ -11438,7 +11465,15 @@
+                     }
+                     let ticked = Instant::now();
+                     self.flush_immediate_meshes();
+-                    let rendered = if exporting {
++                    #[cfg(target_os = "ios")]
++                    let covered = self.covered_world();
++                    #[cfg(not(target_os = "ios"))]
++                    let covered = false;
++                    let rendered = if covered {
++                        // Simulation and network processing already ran above.
++                        self.frame_drawn = false;
++                        false
++                    } else if exporting {
+                         self.export.is_some() && self.export_draw()
+                     } else {
+                         self.render_and_flip(elapsed)?
+@@ -11458,7 +11493,11 @@
+                         self.last_presented
+                             .on_presented(now, exporting.then_some(elapsed))
+                     } else {
+-                        let refused = self.renderer.as_ref().and_then(|r| r.not_drawn());
++                        let refused = if covered {
++                            Some(horizon_client::gfx::NotDrawn::Occluded)
++                        } else {
++                            self.renderer.as_ref().and_then(|r| r.not_drawn())
++                        };
+                         self.last_presented.on_skipped(refused);
+                         None
+                     };
+@@ -11471,7 +11510,7 @@
+                     };
+                     let mut perf_times = None;
+                     if let Some(r) = self.renderer.as_mut() {
+-                        let cpu = now.elapsed().saturating_sub(r.last_wait);
++                        let cpu = now.elapsed().saturating_sub(if covered { Duration::ZERO } else { r.last_wait });
+                         horizon_threads::work::tick_end(cpu.as_nanos() as u64);
+                         if rendered {
+                             let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+@@ -11491,9 +11530,20 @@
                              let settled =
                                  self.screen == Screen::Playing && !self.streaming.terrain_loading();
                              if !exporting && let Some(presented) = presented_elapsed {
@@ -1463,7 +1554,21 @@
                                  frame_autotune::observe(
                                      &self.settings.horizon,
                                      settled,
-@@ -13139,3 +13150,29 @@
++                                    #[cfg(any(target_os = "ios", windows))]
++                                    (self.title.is_none() && self.screen == Screen::Playing).then_some(self.settings.max_fps as u32),
+                                     (&mut self.gpu_culling_auto, &mut self.dynamic_resolution),
+                                     &mut self.frame_graph,
+                                     r,
+@@ -11519,7 +11569,7 @@
+                         self.frame_stats.record_gpu(&r.gpu_times);
+                         r.gpu_times.clear();
+                     }
+-                    if !exporting {
++                    if !exporting && !covered {
+                         self.limit_frame();
+                     }
+                     let paused = self.pauses_game();
+@@ -13139,3 +13189,29 @@
          })
          .clone()
  }
@@ -1635,16 +1740,36 @@
              return;
          }
          let prototypes = self.items().component_defaults.clone();
-@@ -314,6 +314,8 @@
+@@ -314,13 +314,27 @@
              .extra
              .extend(waiting.into_iter().map(|chunk| (chunk, 0)));
          self.streaming.upload_backlog = self.pending_uploads.len();
+-        self.install_poi_claim_snapshot();
 +        #[cfg(target_os = "ios")]
-+        { self.streaming.phone_capacity = crate::ios_input::streaming_budget().0; }
-         self.install_poi_claim_snapshot();
++        {
++            let capacity = crate::ios_input::streaming_budget().0;
++            self.streaming.phone_capacity = capacity;
++            self.streaming.phone_mesh_batch = crate::ios_input::mesh_batch_limit(
++                capacity, self.player.is_some() && self.screen == Screen::Playing,
++            );
++        }
++        // Only full chunk writes read villager POI tickets. Proto writes
++        // do not, and dirty unloads install their own snapshot before saving.
++        let mut claims_ready = false;
          let plan = horizon_client::spans::time("streaming_plan", || {
              let mut step = self.streaming.begin_plan_update(&mut self.world);
-@@ -542,7 +544,9 @@
+             loop {
+                 match step {
+                     horizon_client::streaming::PlanStep::Ready(plan) => break plan,
+                     horizon_client::streaming::PlanStep::Save { chunk, resume } => {
++                        if !claims_ready {
++                            self.install_poi_claim_snapshot();
++                            claims_ready = true;
++                        }
+                         self.native_late_full_chunk_snapshot(&chunk);
+                         self.streaming.save_finished(chunk);
+                         step = self.streaming.resume_plan_update(&mut self.world, resume);
+@@ -542,7 +556,9 @@
              let g = &self.settings.horizon;
              let budgeted = g.chunk_updates > 0 || g.upload_budget_kib > 0;
              // The meshes, once copied, are freed by a worker (`Streaming::free`).
@@ -1655,7 +1780,7 @@
              {
                  horizon_client::spans::time("upload", || {
                      for (key, mesh) in &uploads {
-@@ -580,6 +584,9 @@
+@@ -580,6 +596,9 @@
                  // time, more with a backlog, at most 2 ms; at least one goes): a burst
                  // of finished meshes spreads over frames, nearest first.
                  let auto = (!budgeted).then(|| self.upload_pace.budget(pending.len(), arriving));
@@ -1665,7 +1790,7 @@
                  let started = Instant::now();
                  let upload_span = horizon_client::spans::guard("upload_queue");
                  while !pending.is_empty() {
-@@ -588,14 +595,15 @@
+@@ -588,14 +607,15 @@
                      {
                          break;
                      }
@@ -1735,25 +1860,29 @@
              }
              self.heap.pop();
          }
-@@ -1001,6 +1003,8 @@
+@@ -1001,6 +1003,10 @@
      /// Finished meshes the renderer has not taken yet (the game's pending
      /// uploads): they count against the meshing room as the jobs do.
      pub upload_backlog: usize,
 +    #[cfg(target_os = "ios")]
 +    pub phone_capacity: usize,
++    #[cfg(target_os = "ios")]
++    pub phone_mesh_batch: usize,
      /// Dimension flags: sky light, Nether face shading.
      pub sky_light: bool,
      pub nether_shading: bool,
-@@ -1694,6 +1698,8 @@
+@@ -1694,6 +1700,10 @@
              mod_tickets: ModTickets::default(),
              paused: false,
              upload_backlog: 0,
 +            #[cfg(target_os = "ios")]
 +            phone_capacity: 64,
++            #[cfg(target_os = "ios")]
++            phone_mesh_batch: 64,
              sky_light: true,
              nether_shading: false,
              shader_pack_lighting: false,
-@@ -2648,11 +2654,16 @@
+@@ -2648,11 +2658,16 @@
          let scale = self.scheduled_at.map_or(1, |at| {
              in_flight_scale(now.saturating_duration_since(at), UPDATE_PERIOD)
          });
@@ -1770,7 +1899,7 @@
          if self.decorates && self.order_area != Some((self.center, self.radius)) {
              let (decorated, chunks) = (&self.decorated, &world.chunks);
              // The render distance is the server view distance in singleplayer.
-@@ -2883,7 +2894,10 @@
+@@ -2883,7 +2898,16 @@
          // Meshes waiting for upload count too: when uploads fall behind (a
          // low frame rate at a wide distance), meshing on held gigabytes of
          // them until the system swapped.
@@ -1779,10 +1908,16 @@
 +        #[cfg(target_os = "ios")]
 +        let capacity = capacity.min(self.phone_capacity);
 +        let room = capacity.saturating_sub(self.meshing.len() + self.upload_backlog);
++        #[cfg(target_os = "ios")]
++        let room = room.min(self.phone_mesh_batch);
++        // Scale desktop bursts with the engine worker pool. Keep the full
++        // outstanding queue and respect its pending uploads on every GPU.
++        #[cfg(windows)]
++        let room = room.min(self.workers.saturating_mul(8));
          // Column by column: skip scanning dirty columns entirely when no mesh
          // room is available or nothing is dirty.
          if room > 0 && !world.dirty_sections.is_empty() {
-@@ -2997,12 +3011,23 @@
+@@ -2997,12 +3021,23 @@
          if world.light_edits.is_empty() {
              return;
          }
@@ -1812,14 +1947,21 @@
          }
 --- a/crates/horizon-client/src/game/runtime/frame_autotune.rs
 +++ b/crates/horizon-client/src/game/runtime/frame_autotune.rs
-@@ -19,9 +19,21 @@
+@@ -13,15 +13,48 @@
+ pub(super) fn observe(
+     g: &Graphics,
+     settled: bool,
++    #[cfg(any(target_os = "ios", windows))] playing_limit: Option<u32>,
+     (culling, dynamic): (&mut GpuCullingAuto, &mut DynamicResolution),
+     graph: &mut FrameGraph,
+     r: &mut Renderer,
      (cpu_ms, frame_ms): (f32, f32),
  ) {
      // The performance overlay names the scale while it moves on its own.
 -    graph.dynamic_scale = g
 -        .dynamic_resolution
 -        .then(|| dynamic.scale(g.resolution_scale));
-+    #[cfg(target_os = "ios")]
++    #[cfg(any(target_os = "ios", windows))]
 +    {
 +        let scale = world_scale(g, dynamic);
 +        let shown = (g.dynamic_resolution || scale != g.resolution_scale).then_some(scale);
@@ -1829,52 +1971,53 @@
 +            apply_world_post(r, g, scale);
 +        }
 +        graph.dynamic_scale = shown;
++        // Keep adapting during exploration when the device has real timestamps.
++        // Whole-frame estimates must wait until terrain loading has settled.
++        let gpu = r.gpu_times.last().copied().filter(|t| t.is_finite() && *t > 0.);
++        if let Some(limit) = playing_limit && g.dynamic_resolution && (settled || gpu.is_some()) {
++            let pace = if r.shader_pack_kind().is_some() { Pace::Gentle } else { Pace::Quick };
++            let target = g.target_fps.min(limit.max(1));
++            #[cfg(target_os = "ios")]
++            let target = crate::ios_input::frame_limit(target as i32) as u32;
++            #[cfg(windows)]
++            let ceiling = 100;
++            #[cfg(target_os = "ios")]
++            let ceiling = crate::ios_input::thermal_scale(100);
++            if let Some(next) = dynamic.observe_adaptive(
++                gpu, frame_ms, if settled { cpu_ms } else { f32::INFINITY },
++                g.resolution_scale, target, pace, ceiling,
++            ) {
++                apply_world_post(r, g, next);
++                graph.dynamic_scale = Some(next);
++            }
++        }
 +    }
-+    #[cfg(not(target_os = "ios"))]
++    #[cfg(not(any(target_os = "ios", windows)))]
 +    {
 +        graph.dynamic_scale = g.dynamic_resolution.then(|| dynamic.scale(g.resolution_scale));
 +    }
      if !settled {
          return;
      }
-@@ -44,6 +56,14 @@
+@@ -44,6 +77,7 @@
      }
      // Dynamic Resolution: gentle while a shader pack runs (its history starts over at each
      // change), quick for Horizon's own renderer.
-+    let target = g.target_fps;
-+    #[cfg(target_os = "ios")]
-+    let target = crate::ios_input::frame_limit(target as i32) as u32;
-+    // Without GPU timestamps a CPU stall looks like a GPU overload.
-+    #[cfg(target_os = "ios")]
-+    if gpu_ms.is_none() && cpu_ms >= 1000.0 / target.max(1) as f32 {
-+        return;
-+    }
++    #[cfg(not(any(target_os = "ios", windows)))]
      if g.dynamic_resolution {
          let pace = if r.shader_pack_kind().is_some() {
              Pace::Gentle
-@@ -51,11 +71,14 @@
-             Pace::Quick
-         };
-         if let Some(scale) =
--            dynamic.observe(gpu_ms, frame_ms, g.resolution_scale, g.target_fps, pace)
-+            dynamic.observe(gpu_ms, frame_ms, g.resolution_scale, target, pace)
-         {
-             // Debug only: it changes as often as the scene does, which would flood the log.
-             log::debug!("Horizon: Dynamic Resolution sets the world to {scale}%");
-+            #[cfg(target_os = "ios")]
-+            let scale = crate::ios_input::thermal_scale(scale);
-             apply_world_post(r, g, scale);
-+            graph.dynamic_scale = Some(scale);
-         }
-     }
- }
-@@ -63,9 +86,12 @@
+@@ -63,11 +97,17 @@
  /// The world's resolution scale in percent: Dynamic Resolution's where it is on, else the
  /// setting's.
  pub(super) fn world_scale(g: &Graphics, dynamic: &DynamicResolution) -> u32 {
 -    if g.dynamic_resolution {
+-        dynamic.scale(g.resolution_scale)
 +    let scale = if g.dynamic_resolution {
-         dynamic.scale(g.resolution_scale)
++        #[cfg(any(target_os = "ios", windows))]
++        { dynamic.adaptive_scale(g.resolution_scale) }
++        #[cfg(not(any(target_os = "ios", windows)))]
++        { dynamic.scale(g.resolution_scale) }
      } else {
          g.resolution_scale
 -    }
@@ -1883,6 +2026,8 @@
 +    let scale = crate::ios_input::thermal_scale(scale);
 +    scale
  }
+
+ /// The world's post-processing settings, at the resolution scale `scale` (percent).
 --- a/crates/horizon-client/src/game/interface/options.rs
 +++ b/crates/horizon-client/src/game/interface/options.rs
 @@ -852,6 +852,8 @@
@@ -2133,7 +2278,154 @@
      pub fn hidden(
 --- a/crates/horizon-client-render/src/hud.rs
 +++ b/crates/horizon-client-render/src/hud.rs
-@@ -4454,7 +4454,23 @@
+@@ -3876,6 +3876,8 @@
+     uniform: wgpu::Buffer,
+     buffer: wgpu::Buffer,
+     capacity: u64,
++    #[cfg(any(target_os = "ios", windows))]
++    vertex_cache: HudUploadCache,
+     format: wgpu::TextureFormat,
+     coverage: bool,
+     atlas_view: wgpu::TextureView,
+@@ -3895,6 +3897,89 @@
+     /// Target pixels per window pixel: above 1 for a screenshot drawn larger than the
+     /// window (`Renderer::screenshot_quality`).
+     pub zoom: f32,
++}
++#[cfg(any(target_os = "ios", windows))]
++impl HudRenderer {
++    pub(crate) fn invalidate_vertices(&mut self) {
++        self.vertex_cache.0.clear();
++    }
++}
++#[cfg(any(target_os = "ios", windows, test))]
++#[derive(Default)]
++struct HudUploadCache(Vec<u8>);
++
++#[cfg(any(target_os = "ios", windows, test))]
++impl HudUploadCache {
++    const LIMIT: usize = 128 * 1024;
++
++    // Compare whole blocks at both ends. A single aligned copy covers all
++    // changes, even when separate widgets change in the same frame.
++    fn changed(&mut self, bytes: &[u8]) -> std::ops::Range<usize> {
++        const BLOCK: usize = 64;
++        let len = bytes.len();
++        debug_assert_eq!(len % 4, 0);
++        if len > Self::LIMIT {
++            self.0.clear();
++            return 0..len;
++        }
++        if self.0.len() != len {
++            self.0.clear();
++            self.0.extend_from_slice(bytes);
++            return 0..len;
++        }
++        let mut start = 0;
++        while start + BLOCK <= len && self.0[start..start + BLOCK] == bytes[start..start + BLOCK] {
++            start += BLOCK;
++        }
++        if len - start < BLOCK && self.0[start..] == bytes[start..] {
++            return 0..0;
++        }
++        let mut end = len;
++        while end - start >= BLOCK && self.0[end - BLOCK..end] == bytes[end - BLOCK..end] {
++            end -= BLOCK;
++        }
++        self.0[start..end].copy_from_slice(&bytes[start..end]);
++        start..end
++    }
++}
++
++#[cfg(test)]
++mod hud_upload_tests {
++    use super::HudUploadCache;
++
++    #[test]
++    fn replay_aligned_copies_across_widget_edits() {
++        let mut cache = HudUploadCache::default();
++        for len in [4, 60, 64, 68, 128, 260, 4096] {
++            let mut data = vec![0; len];
++            let mut gpu = data.clone();
++            assert_eq!(cache.changed(&data), 0..len);
++            assert!(cache.changed(&data).is_empty());
++            for i in 0..len {
++                data[i] ^= 1;
++                data[len / 2] ^= 2;
++                let r = cache.changed(&data);
++                assert_eq!((r.start % 4, r.end % 4), (0, 0));
++                gpu[r.clone()].copy_from_slice(&data[r]);
++                assert_eq!(gpu, data);
++            }
++        }
++    }
++
++    #[test]
++    fn stable_edges_and_invalidations() {
++        let mut cache = HudUploadCache::default();
++        let mut data = vec![0; 1024];
++        cache.changed(&data);
++        data[512] = 1;
++        assert_eq!(cache.changed(&data), 512..576);
++        cache.0.clear();
++        assert_eq!(cache.changed(&data), 0..1024);
++        let large = vec![0; HudUploadCache::LIMIT + 4];
++        assert_eq!(cache.changed(&large), 0..large.len());
++        assert!(cache.0.is_empty());
++        assert_eq!(cache.changed(&data), 0..1024);
++    }
+ }
+ impl HudRenderer {
+     pub fn new(
+@@ -4180,6 +4265,8 @@
+             uniform,
+             buffer,
+             capacity,
++            #[cfg(any(target_os = "ios", windows))]
++            vertex_cache: HudUploadCache::default(),
+             format,
+             coverage,
+             atlas_view: view.clone(),
+@@ -4305,6 +4392,8 @@
+     /// The pictures are made and uploaded again on the next `prepare`: a frame given up
+     /// (#13624) dropped their uploads.
+     pub fn forget_pictures(&mut self) {
++        #[cfg(any(target_os = "ios", windows))]
++        self.invalidate_vertices();
+         self.pictures.clear();
+     }
+     /// Stage `patches` into the shared atlas texture.
+@@ -4357,6 +4446,8 @@
+         self.prepare_font_groups(device);
+         let count = batch.vertices.len() as u64;
+         if count > self.capacity {
++            #[cfg(any(target_os = "ios", windows))]
++            self.vertex_cache.0.clear();
+             self.capacity = count.next_power_of_two();
+             self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                 label: Some("HUD vertices"),
+@@ -4365,12 +4456,14 @@
+                 mapped_at_creation: false,
+             });
+         }
+-        uploads.buffer(
+-            encoder,
+-            &self.buffer,
+-            0,
+-            bytemuck::cast_slice(&batch.vertices),
+-        );
++        let bytes: &[u8] = bytemuck::cast_slice(&batch.vertices);
++        #[cfg(any(target_os = "ios", windows))]
++        let changed = self.vertex_cache.changed(bytes);
++        #[cfg(not(any(target_os = "ios", windows)))]
++        let changed = 0..bytes.len();
++        if !changed.is_empty() {
++            uploads.buffer(encoder, &self.buffer, changed.start as u64, &bytes[changed]);
++        }
+         uploads.buffer(
+             encoder,
+             &self.uniform,
+@@ -4454,7 +4547,23 @@
          } else {
              attachment_count = 1;
          }
@@ -2231,7 +2523,101 @@
                  // Cells whose source status changed: non-15 at or above the new
 --- a/crates/horizon-client-render/src/dynamic_resolution.rs
 +++ b/crates/horizon-client-render/src/dynamic_resolution.rs
-@@ -118,16 +118,18 @@
+@@ -68,6 +68,12 @@
+     since_change_ms: f64,
+     /// The scale in use, in percent; `None` until the first change (the floor).
+     scale: Option<u32>,
++    #[cfg(any(target_os = "ios", windows, test))]
++    adaptive_setting: Option<u32>,
++    #[cfg(any(target_os = "ios", windows, test))]
++    adaptive_config: Option<(u32, bool, u32)>,
++    #[cfg(any(target_os = "ios", windows, test))]
++    adaptive_changed: bool,
+ }
+
+ impl DynamicResolution {
+@@ -84,6 +90,80 @@
+     /// above 100% unless the floor itself is (then it is the floor).
+     pub fn scale(&self, floor: u32) -> u32 {
+         self.scale.unwrap_or(floor).clamp(floor, floor.max(100))
++    }
++
++    // Native scale with Dynamic enabled is Auto on iOS and Windows. Preserve explicit
++    // lower bounds and supersampling, and never persist a transient scale.
++    #[cfg(any(target_os = "ios", windows, test))]
++    pub fn adaptive_scale(&self, setting: u32) -> u32 {
++        if setting > 100 || self.adaptive_setting != Some(setting) {
++            return setting;
++        }
++        let floor = if setting == 100 { 70 } else { setting };
++        self.scale.unwrap_or(setting).clamp(floor, 100)
++    }
++
++    #[cfg(any(target_os = "ios", windows, test))]
++    pub fn observe_adaptive(
++        &mut self, gpu: Option<f32>, frame: f32, cpu: f32,
++        setting: u32, fps: u32, pace: Pace, ceiling: u32,
++    ) -> Option<u32> {
++        let pack = matches!(pace, Pace::Gentle);
++        let config = (fps, pack, ceiling);
++        if self.adaptive_setting != Some(setting) || self.adaptive_config != Some(config) {
++            let current = self.adaptive_scale(setting);
++            self.reset();
++            self.scale = Some(current.min(ceiling));
++            self.adaptive_setting = Some(setting);
++            self.adaptive_config = Some(config);
++        }
++        let floor = if setting == 100 { 70 } else { setting };
++        if floor >= ceiling || !frame.is_finite() || !(0.0..=250.0).contains(&frame) || frame == 0.0 {
++            return None;
++        }
++        let budget = 1000.0 / fps.max(1) as f32;
++        self.window_ms += f64::from(frame);
++        self.since_change_ms += f64::from(frame);
++        if let Some(ms) = gpu.filter(|ms| ms.is_finite() && *ms > 0.) {
++            self.gpu.push(ms);
++        }
++        // Keep frame samples across sparse timestamps. Ignore CPU-limited
++        // frames when inferring GPU pressure from presentation intervals.
++        if cpu.is_finite() && cpu >= 0. && cpu < budget * 0.9 {
++            self.frame_times.push(frame);
++        }
++        if self.window_ms < (if pack { 1500. } else { 500. }) {
++            return None;
++        }
++        self.window_ms = 0.;
++        let measured = self.gpu.len() >= MIN_TIMED;
++        let sample = if measured {
++            Some(median(&mut self.gpu))
++        } else if self.frame_times.len() >= MIN_TIMED {
++            Some(median(&mut self.frame_times))
++        } else { None };
++        self.gpu.clear();
++        self.frame_times.clear();
++        let ms = sample?;
++        let now = self.adaptive_scale(setting).min(ceiling);
++        let up = (now + pace.step()).min(ceiling);
++        let down = now.saturating_sub(pace.step()).max(floor);
++        // Allow a fast first reduction, then wait for fresh pack history.
++        let rest = if pack { 3000. } else { 1000. };
++        if self.since_change_ms < rest && self.adaptive_changed { return None; }
++        let next = if ms > budget * (if measured { DOWN_ABOVE } else { 1.15 }) {
++            down
++        } else if measured && ms * (up as f32 / now.max(1) as f32).powi(2) < budget * UP_BELOW {
++            up
++        } else if !measured && ms <= budget * 1.03 && self.since_change_ms >= rest * 5. {
++            // Vsync can hide spare time. Probe one step only after a long rest.
++            up
++        } else { now };
++        if next == now { return None; }
++        self.scale = Some(next);
++        self.adaptive_changed = true;
++        self.since_change_ms = 0.;
++        Some(next)
+     }
+
+     /// One frame: its GPU time where its timestamps have arrived, and its whole time, in
+@@ -118,16 +198,18 @@
          self.window_ms = 0.0;
          let timed = if has_gpu {
              self.frame_times.clear();
@@ -2252,7 +2638,7 @@
          let target = 1000.0 / target_fps.max(1) as f32;
          let now = self.scale(floor);
          let next = if sample > target * DOWN_ABOVE && now > floor {
-@@ -152,9 +154,9 @@
+@@ -152,9 +234,9 @@
      }
  }
 
@@ -2265,6 +2651,55 @@
  }
 
  #[cfg(test)]
+@@ -289,3 +371,48 @@
+         assert!(d.scale(70) >= 70);
+     }
+ }
++
++#[cfg(test)]
++mod adaptive_tests {
++    use super::*;
++
++    #[test]
++    fn native_auto_downscales_and_recovers_without_changing_manual_bounds() {
++        let mut d = DynamicResolution::new();
++        for _ in 0..160 { d.observe_adaptive(Some(30.), 32., 5., 100, 60, Pace::Quick, 100); }
++        assert_eq!(d.adaptive_scale(100), 75);
++        for _ in 0..16 { d.observe_adaptive(Some(30.), 32., 5., 100, 60, Pace::Quick, 100); }
++        assert_eq!(d.adaptive_scale(100), 70);
++        for _ in 0..500 { d.observe_adaptive(Some(6.), 16.7, 4., 100, 60, Pace::Quick, 100); }
++        assert_eq!(d.adaptive_scale(100), 100);
++        for _ in 0..200 { d.observe_adaptive(Some(30.), 32., 5., 80, 60, Pace::Quick, 100); }
++        assert_eq!(d.adaptive_scale(80), 80);
++        assert_eq!(d.adaptive_scale(125), 125);
++        d.reset();
++        assert_eq!(d.adaptive_scale(100), 100);
++    }
++
++    #[test]
++    fn sparse_timestamps_cpu_stalls_and_thermal_ceiling() {
++        let mut d = DynamicResolution::new();
++        for _ in 0..100 { d.observe_adaptive(None, 35., 30., 100, 60, Pace::Quick, 100); }
++        assert_eq!(d.adaptive_scale(100), 100);
++        for i in 0..40 {
++            d.observe_adaptive((i % 5 == 0).then_some(30.), 30., 4., 100, 60, Pace::Quick, 100);
++        }
++        assert_eq!(d.adaptive_scale(100), 95);
++        for _ in 0..400 { d.observe_adaptive(None, 16.7, 4., 100, 60, Pace::Quick, 100); }
++        assert_eq!(d.adaptive_scale(100), 100);
++        for _ in 0..200 { d.observe_adaptive(Some(6.), 16., 4., 100, 60, Pace::Quick, 85); }
++        assert_eq!(d.adaptive_scale(100), 85);
++    }
++
++    #[test]
++    fn shader_packs_adapt_under_load_but_do_not_resize_every_frame() {
++        let mut d = DynamicResolution::new();
++        for _ in 0..30 { d.observe_adaptive(Some(88.), 90., 11., 100, 60, Pace::Gentle, 100); }
++        assert_eq!(d.adaptive_scale(100), 90);
++        for _ in 0..100 { d.observe_adaptive(Some(88.), 90., 11., 100, 60, Pace::Gentle, 100); }
++        assert_eq!(d.adaptive_scale(100), 70);
++    }
++}
 --- a/crates/horizon-client/src/mobs/seen_grid.rs
 +++ b/crates/horizon-client/src/mobs/seen_grid.rs
 @@ -188,6 +188,14 @@
@@ -2528,9 +2963,9 @@
          }
          let key = crate::sound_events::normalize_cow(&sound.location);
 -        let cached = self.cache.lock().ok().and_then(|mut c| c.get(key.as_ref()));
-+        #[cfg(target_os = "ios")]
++        #[cfg(any(target_os = "ios", windows))]
 +        let cache = self.cache.try_lock().ok();
-+        #[cfg(not(target_os = "ios"))]
++        #[cfg(not(any(target_os = "ios", windows)))]
 +        let cache = self.cache.lock().ok();
 +        let cached = cache.and_then(|mut c| c.get(key.as_ref()));
          if let Some(samples) = cached {
@@ -2872,23 +3307,23 @@
      }
      /// `release` for many ranges (page, start, vertices) at once.
      pub fn release_all(&mut self, ranges: impl IntoIterator<Item = (u32, u64, u64)>) {
-+        #[cfg(target_os = "ios")]
++        #[cfg(any(target_os = "ios", windows))]
 +        let ranges = ranges.into_iter();
-+        #[cfg(target_os = "ios")]
++        #[cfg(any(target_os = "ios", windows))]
 +        if ranges.size_hint().1.is_some_and(|limit| limit <= 8) {
 +            for (page, start, vertices) in ranges {
 +                self.release(page, start, vertices);
 +            }
 +            return;
 +        }
-+        #[cfg(target_os = "ios")]
++        #[cfg(any(target_os = "ios", windows))]
 +        thread_local! {
 +            static SCRATCH: std::cell::Cell<Vec<Vec<(u64, u64)>>> =
 +                const { std::cell::Cell::new(Vec::new()) };
 +        }
-+        #[cfg(target_os = "ios")]
++        #[cfg(any(target_os = "ios", windows))]
 +        let mut by_page = SCRATCH.take();
-+        #[cfg(not(target_os = "ios"))]
++        #[cfg(not(any(target_os = "ios", windows)))]
          let mut by_page: Vec<Vec<(u64, u64)>> = Vec::new();
          for (page, start, vertices) in ranges {
              let page = page as usize;
@@ -2911,9 +3346,182 @@
 +            }
 +            ranges.clear();
 +        }
-+        #[cfg(target_os = "ios")]
++        #[cfg(any(target_os = "ios", windows))]
 +        if by_page.capacity() <= 64 && by_page.iter().map(Vec::capacity).sum::<usize>() <= 8192 {
 +            SCRATCH.set(by_page);
          }
      }
      /// The capacity the newest page grows to for a range of `len`: half as
+--- a/crates/horizon-client-input/src/window.rs
++++ b/crates/horizon-client-input/src/window.rs
+@@ -242,12 +242,52 @@
+ /// steps, so a capped frame rate leaves the core idle.
+ #[derive(Clone, Copy, Debug, Default)]
+ pub struct SleepingClock(pub SystemClock);
++// Preserve short final steps against timer coalescing on supported platforms.
++// Group only early wakes while there is still a 2 ms safety margin.
++#[cfg(any(target_os = "ios", windows, test))]
++fn efficient_park_step(left: i64) -> i64 {
++    if left > 3 * PARK_STEP_NS {
++        (left - 2 * PARK_STEP_NS).min(4 * PARK_STEP_NS)
++    } else {
++        left.min(PARK_STEP_NS)
++    }
++}
++
++#[test]
++fn phone_parks_coalesce_only_early_wakes() {
++    for duration in [1, 999_999, 3_000_000, 3_000_001, 14_000_000, 32_000_000] {
++        let mut left = duration;
++        let mut calls = 0;
++        while left > 0 {
++            let step = efficient_park_step(left);
++            assert!((1..=4_000_000).contains(&step));
++            assert!(step <= PARK_STEP_NS || left - step >= 2 * PARK_STEP_NS);
++            left -= step;
++            calls += 1;
++        }
++        assert_eq!(left, 0);
++        if duration == 14_000_000 { assert_eq!(calls, 5); }
++    }
++}
++
+ impl LimiterClock for SleepingClock {
+     fn nanos(&mut self) -> i64 {
+         self.0.nanos()
+     }
+     fn park(&mut self, nanos: i64) {
++        #[cfg(not(any(target_os = "ios", windows)))]
+         self.0.park(nanos);
++        #[cfg(any(target_os = "ios", windows))]
++        {
++            let end = self.nanos().saturating_add(nanos);
++            loop {
++                let left = end - self.nanos();
++                if left <= 0 { break; }
++                horizon_threads::sleep_high_res(std::time::Duration::from_nanos(
++                    efficient_park_step(left) as u64,
++                ));
++            }
++        }
+     }
+     fn spin(&mut self) {
+         horizon_threads::sleep_high_res(std::time::Duration::from_micros(50));
+--- a/crates/horizon-client-render/src/gfx/pack_post.rs
++++ b/crates/horizon-client-render/src/gfx/pack_post.rs
+@@ -603,6 +603,8 @@
+ }
+
+ struct Targets {
++    /// Rebuilt with the pack or its target dimensions, never holds texture views.
++    clear_groups: Vec<([u32; 2], Vec<(usize, bool)>)>,
+     size: [u32; 2],
+     /// A and B of each buffer used.
+     color: [Option<[wgpu::TextureView; 2]>; BUFFERS],
+@@ -5593,43 +5595,16 @@
+             load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+             store: wgpu::StoreOp::Store,
+         };
+-        // Attachments share a size and stay within the device's count and byte limits.
+-        let limits = device.limits();
+-        let max_attachments = (limits.max_color_attachments as usize).min(8);
+-        // The buffers the blit doesn't clear, and the other texture of every cleared buffer.
+-        let alt_clears = (0..BUFFERS)
+-            .filter(|&b| self.clears[b].is_some() && self.doubled & 1 << b != 0)
+-            .filter(|&b| view(self.main, b, true).is_some())
+-            .map(|b| (b, true));
+-        let mut by_size: Vec<([u32; 2], Vec<(usize, bool)>)> = Vec::new();
+-        for (b, alt) in self
+-            .other_clears
+-            .iter()
+-            .map(|&b| (b, false))
+-            .chain(alt_clears)
+-        {
+-            let at = targets.sizes[b];
+-            match by_size.iter_mut().find(|(s, buffers)| {
+-                let bytes = buffers
+-                    .iter()
+-                    .fold(0, |bytes, &(b, _)| attachment_bytes(bytes, self.formats[b]));
+-                *s == at
+-                    && buffers.len() < max_attachments
+-                    && attachment_bytes(bytes, self.formats[b])
+-                        <= limits.max_color_attachment_bytes_per_sample
+-            }) {
+-                Some((_, l)) => l.push((b, alt)),
+-                None => by_size.push((at, vec![(b, alt)])),
+-            }
+-        }
+-        for (_, chunk) in &by_size {
+-            let attachments: Vec<_> = chunk
+-                .iter()
+-                .map(|&(b, alt)| attach(view(self.main, b, alt).expect("used buffer"), clear_op(b)))
+-                .collect();
++        // Keep only indices across frames. Resolve live views and clear values
++        // here, including the alternate side of double-buffered targets.
++        for (_, chunk) in &targets.clear_groups {
++            let mut attachments = std::array::from_fn::<_, 8, _>(|_| None);
++            for (slot, &(b, alt)) in attachments.iter_mut().zip(chunk) {
++                *slot = attach(view(self.main, b, alt).expect("used buffer"), clear_op(b));
++            }
+             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                 label: Some("Shader pack clear"),
+-                color_attachments: &attachments,
++                color_attachments: &attachments[..chunk.len()],
+                 timestamp_writes: self.timing.as_mut().and_then(|t| t.writes("clear")),
+                 ..Default::default()
+             });
+--- a/crates/horizon-client-render/src/gfx/pack_post/targets.rs
++++ b/crates/horizon-client-render/src/gfx/pack_post/targets.rs
+@@ -250,7 +250,37 @@
+             wgpu::TextureUsages::RENDER_ATTACHMENT,
+         )
+         .create_view(&Default::default());
++        // Attachments share a size and stay within the device's count and byte limits.
++        let limits = device.limits();
++        let max_attachments = (limits.max_color_attachments as usize).min(8);
++        // The buffers the blit doesn't clear, and the other texture of every cleared buffer.
++        let alt_clears = (0..BUFFERS)
++            .filter(|&b| self.clears[b].is_some() && self.doubled & 1 << b != 0)
++            .filter(|&b| color[b].is_some())
++            .map(|b| (b, true));
++        let mut by_size: Vec<([u32; 2], Vec<(usize, bool)>)> = Vec::new();
++        for (b, alt) in self
++            .other_clears
++            .iter()
++            .map(|&b| (b, false))
++            .chain(alt_clears)
++        {
++            let at = sizes[b];
++            match by_size.iter_mut().find(|(s, buffers)| {
++                let bytes = buffers
++                    .iter()
++                    .fold(0, |bytes, &(b, _)| super::attachment_bytes(bytes, self.formats[b]));
++                *s == at
++                    && buffers.len() < max_attachments
++                    && super::attachment_bytes(bytes, self.formats[b])
++                        <= limits.max_color_attachment_bytes_per_sample
++            }) {
++                Some((_, l)) => l.push((b, alt)),
++                None => by_size.push((at, vec![(b, alt)])),
++            }
++        }
+         Targets {
++            clear_groups: by_size,
+             size,
+             sink,
+             sizes,
+--- a/crates/horizon-client-render/src/graphics_ui.rs
++++ b/crates/horizon-client-render/src/graphics_ui.rs
+@@ -407,7 +407,11 @@
+                         h(
+                             H::DynamicResolution,
+                             Medium,
+-                            "Raises Resolution Scale toward 100% while the frame rate allows it.",
++                            if cfg!(any(target_os = "ios", windows)) {
++                                "At 100%, adapts from 70% to 100%. Lower settings set the minimum. Above 100% stays fixed."
++                            } else {
++                                "Raises Resolution Scale toward 100% while the frame rate allows it."
++                            },
+                         ),
+                         h(
+                             H::TargetFps,
