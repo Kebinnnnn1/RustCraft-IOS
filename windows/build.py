@@ -9,10 +9,92 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "mobile"))
 from port import BASE, DIGEST, PATCH, REV
+
+LAUNCHER = ROOT / "windows" / "launcher"
+
+
+def collect_setup(tree, output, arch, env):
+    """Stage only inputs needed by the client, preparer and WebView."""
+    setup = output / "SetupFiles"
+    setup.mkdir()
+    shutil.copy2(tree / "research-lock.json", setup)
+    rel = Path("mods/horizon/src/test/java/dev/horizonlab/parity")
+    shutil.copytree(tree / rel, setup / rel)
+    shutil.copytree(tree / "LICENSES", setup / "LICENSES")
+    notices = output / "Launcher-Licenses"
+    notices.mkdir()
+    for family in ("arvo", "poppins"):
+        shutil.copyfile(LAUNCHER / "fonts" / f"{family}-OFL.txt", notices / f"{family}-OFL.txt")
+    go_root = subprocess.check_output(["go", "env", "GOROOT"], cwd=LAUNCHER, env=env, text=True)
+    shutil.copy2(Path(go_root.strip()) / "LICENSE", notices / "go.txt")
+    for dep, path in [
+        ("github.com/jchv/go-webview2", "LICENSE"),
+        ("github.com/jchv/go-webview2", "webviewloader/sdk/LICENSE.txt"),
+        ("github.com/jchv/go-winloader", "LICENSE.md"),
+        ("golang.org/x/sys", "LICENSE"),
+        ("github.com/pelletier/go-toml/v2", "LICENSE"),
+    ]:
+        directory = subprocess.check_output(["go", "list", "-m", "-f", "{{.Dir}}", dep],
+                                            cwd=LAUNCHER, env=env, text=True).strip()
+        if not directory:
+            raise RuntimeError(f"Missing Go module {dep}")
+        name = "WebView2Loader" if "/" in path else dep.replace("/", "-")
+        shutil.copyfile(Path(directory) / path, notices / (name + ".txt"))
+        if name == "WebView2Loader":
+            loader = Path(directory) / "webviewloader/sdk" / arch / "WebView2Loader.dll"
+            shutil.copyfile(loader, output / loader.name)
+    shutil.copy2(ROOT / "windows/README.md", output)
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        shutil.copy2(tree / name, output)
+
+
+def pack_runtime(runtime, archive):
+    """Build in a fresh directory. Never include a player's game folder."""
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for path in sorted(runtime.rglob("*")):
+            if not path.is_file():
+                continue
+            info = zipfile.ZipInfo.from_file(path, path.relative_to(runtime).as_posix())
+            info.compress_type = zipfile.ZIP_DEFLATED
+            with path.open("rb") as source:
+                info.comment = hashlib.file_digest(source, "sha256").hexdigest().encode("ascii")
+                source.seek(0)
+                with bundle.open(info, "w") as entry:
+                    shutil.copyfileobj(source, entry, 1024 * 1024)
+
+
+def bundle_launcher(tree, runtime, arch, revision, env):
+    """Compile a single Windows GUI executable with a compressed native runtime."""
+    goarch = {"x64": "amd64", "arm64": "arm64"}[arch]
+    host = {k: v for k, v in env.items() if k not in ("GOOS", "GOARCH")}
+    target = dict(env, GOOS="windows", GOARCH=goarch, CGO_ENABLED="0")
+    output = BASE / f"RustCraft-{arch}.exe"
+    subprocess.run(["go", "mod", "download"], cwd=LAUNCHER, env=host, check=True)
+    collect_setup(tree, runtime, arch, host)
+    with tempfile.TemporaryDirectory(dir=BASE) as temp:
+        # Keep both generated files out of the checkout and other architecture builds.
+        src = Path(temp) / "launcher"
+        shutil.copytree(LAUNCHER, src, ignore=shutil.ignore_patterns("*.syso", "*.exe", "*.zip"))
+        pack_runtime(runtime, src / "runtime.zip")
+        subprocess.run(["go", "tool", "rsrc", "-ico", "RustCraft.ico", "-arch", goarch,
+                        "-o", f"icon_windows_{goarch}.syso"], cwd=src, env=host, check=True)
+        built = Path(temp) / output.name
+        subprocess.run(["go", "build", "-tags", "bundled", "-trimpath", "-mod=readonly",
+                        "-buildvcs=false", "-ldflags", f"-s -w -H=windowsgui -X main.revision={revision}",
+                        "-o", str(built), "."], cwd=src, env=target, check=True)
+        subprocess.run([sys.executable, tree / "tools/check_pe_arch.py", arch, built,
+                        runtime / "horizon-client.exe", runtime / "horizon-prepare.exe",
+                        runtime / "WebView2Loader.dll"], check=True)
+        if sys.platform == "win32":
+            subprocess.run([built, "--verify-bundle"], check=True, timeout=180)
+        built.replace(output)
+    return output
+
 
 # Share engine hunks, never the mobile manifests, bridge or platform entry points.
 FILES = [
@@ -80,20 +162,20 @@ def main():
     if not arch or sys.platform != "win32":
         raise SystemExit("Use native Windows x64 or ARM64 with the MSVC Rust toolchain.")
     target = BASE / ("target-" + arch)
-    output = BASE / ("RustCraft-Windows-" + arch)
+    platform = "x64" if arch == "x86_64" else "arm64"
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), RUSTFLAGS="-C target-feature=+crt-static")
     subprocess.run(["cargo", "build", "--release", "--locked", "-p", "horizon-game",
                     "--bin", "horizon-client", "-p", "horizon-prepare", "--bin", "horizon-prepare"],
                    cwd=tree, env=env, check=True)
-    output.mkdir(exist_ok=True)
-    subprocess.run(["cargo", "run", "--locked", "-p", "cargo-horizon-mod", "--",
-                    "wasm-std", output / "horizon-wasm-std.wasm"], cwd=tree, check=True,
-                   env=dict(env, RUSTFLAGS=""))
-    for program in ("horizon-client.exe", "horizon-prepare.exe"):
-        shutil.copy2(target / "release" / program, output)
-    shutil.copy2(tree / "LICENSE", output)
-    shutil.copy2(tree / "THIRD_PARTY_NOTICES.md", output)
-    shutil.copy2(ROOT / "windows/README.md", output)
+    with tempfile.TemporaryDirectory(dir=BASE) as temp:
+        runtime = Path(temp)
+        subprocess.run(["cargo", "run", "--locked", "-p", "cargo-horizon-mod", "--",
+                        "wasm-std", runtime / "horizon-wasm-std.wasm"], cwd=tree, check=True,
+                       env=dict(env, RUSTFLAGS=""))
+        for name in ("horizon-client.exe", "horizon-prepare.exe"):
+            shutil.copy2(target / "release" / name, runtime)
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        output = bundle_launcher(tree, runtime, platform, revision, os.environ.copy())
     print(output)
 
 

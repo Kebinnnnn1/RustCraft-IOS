@@ -24,20 +24,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: windows/launcher/go.sum
+      - name: Test desktop launcher
+        working-directory: windows/launcher
+        run: go test ./...
       - name: Install Rust and WebAssembly tools
         run: |
           rustup toolchain install stable --profile minimal --component rust-src --target wasm32-unknown-unknown
           rustup default stable
-      - name: Build native client and resource preparer
+      - name: Compile and verify the single Windows executable
         run: python windows/build.py
-      - name: Check Windows architecture
-        shell: pwsh
-        run: |
-          $tree = Get-Item local-build/windows-*
-          $folder = Get-Item local-build/RustCraft-Windows-*
-          python "$tree/tools/check_pe_arch.py" "${{ matrix.arch }}" "$folder/horizon-client.exe" "$folder/horizon-prepare.exe"
-      - uses: actions/upload-artifact@v4
+      - name: Deliver RustCraft executable
+        uses: actions/upload-artifact@v7
         with:
-          name: RustCraft-Windows-${{ matrix.arch }}
-          path: local-build/RustCraft-Windows-*/
+          path: local-build/RustCraft-${{ matrix.arch }}.exe
+          archive: false
           if-no-files-found: error

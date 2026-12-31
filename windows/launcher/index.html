@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">
+<title>RustCraft</title>
+<style>
+@font-face{font-family:Arvo;font-weight:700;src:url("fonts/Arvo-Bold.ttf") format("truetype");font-display:swap}
+@font-face{font-family:Poppins;font-weight:400;src:url("fonts/Poppins-Regular.ttf") format("truetype");font-display:swap}
+@font-face{font-family:Poppins;font-weight:600;src:url("fonts/Poppins-SemiBold.ttf") format("truetype");font-display:swap}
+@font-face{font-family:Poppins;font-weight:700;src:url("fonts/Poppins-Bold.ttf") format("truetype");font-display:swap}
+h1,.hero h2,.brand{font-family:Arvo,Georgia,serif;font-weight:700}
+
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#101317;--panel:#191d23;--line:#2c3138;--fg:#f7f7f8;--dim:#a1a9b6;--orange:#ff8548;--green:#8de0ba;font:14px Poppins,"Segoe UI",system-ui,sans-serif}
+body{margin:0;display:grid;grid-template-columns:220px 1fr;background:var(--bg);color:var(--fg);height:100vh;overflow:hidden}
+h1,h2,h3,p{margin:0}h1{font-size:30px;letter-spacing:-.65px}h2{font-size:18px;letter-spacing:-.28px}h3{font-size:15px}
+p,small{color:var(--dim);line-height:1.55;overflow-wrap:anywhere}small{font-size:13px}p{margin:6px 0}svg{width:20px;height:20px;shape-rendering:geometricPrecision;flex-shrink:0;vertical-align:middle}
+button,input,select{font:inherit;color:inherit;border:1px solid var(--line);background:#22272e;padding:10px 15px;border-radius:11px;min-height:40px}
+button{display:inline-flex;justify-content:center;align-items:center;gap:9px;cursor:pointer;font-weight:600}
+button:hover{background:#303741}
+button:focus-visible,select:focus,input:focus{outline:2px solid var(--orange);outline-offset:2px}
+button:disabled,fieldset:disabled button{opacity:.45;cursor:default}
+.primary{background:var(--orange);color:#27150c;border-color:transparent}.primary:hover{background:#ffa16a}
+.flat{border-color:transparent;background:none;color:var(--dim);padding:8px}.flat:hover{background:#ffffff0d;color:white}
+.flex,.heading,.line,.row,.tools,.brand,.tag{display:flex;align-items:center;gap:12px}.tools{gap:8px;flex-wrap:wrap}
+.line,.heading,.row{justify-content:space-between}.flex>*{min-width:0}.grow{flex:1;min-width:0}
+aside{background:#15181d;border-right:1px solid #282c32;padding:30px 16px 20px;display:flex;flex-direction:column;overflow:auto}
+.brand{font-size:22px;font-weight:700;letter-spacing:-.8px;padding:0 10px 38px}.brand img{width:38px;height:38px}
+nav{display:grid;gap:5px}nav button{justify-content:start;border:0;background:none;color:#b2b9c5;padding:13px 16px;gap:14px}
+nav .current,.selected{background:#ff87481c;color:#ff945b}
+nav button:nth-child(5){margin-top:24px;position:relative}
+nav button:nth-child(5):before{content:"";position:absolute;height:1px;background:var(--line);left:12px;right:12px;top:-15px}
+.foot{margin-top:auto;padding:26px 12px 0}.foot b{font-size:13px}.foot small{display:block;margin-top:5px;color:#88929e}
+main{overflow:auto;scrollbar-color:#383c43 transparent;padding:30px clamp(20px,3.5vw,60px) 42px}
+#view{max-width:1150px;margin:auto}
+.heading{margin-bottom:22px}.heading .tools{justify-content:end}
+.hero{position:relative;isolation:isolate;overflow:hidden;border-radius:19px;min-height:clamp(235px,39vh,370px);display:flex;flex-direction:column;align-items:start;justify-content:center;padding:34px;background:#3c3240;box-shadow:inset 0 0 0 1px #ffffff12}
+.hero canvas,.hero:after{position:absolute;inset:0;width:100%;height:100%;z-index:-1;image-rendering:pixelated}
+.hero:after{content:"";background:linear-gradient(90deg,#0f1320f7 0%,#121524c7 26%,#12152410 64%),linear-gradient(0deg,#15142150,transparent 60%)}
+.hero h2{font-size:clamp(38px,5vw,68px);letter-spacing:-2px;line-height:1.12}
+.hero p{color:#e0dfe4;margin:8px 0 24px;font-size:15px}
+.hero .primary{padding:13px 24px;font-size:15px;min-width:175px}
+.eyebrow{letter-spacing:2px;font-size:11px;font-weight:700;color:#ffc5a5;margin-bottom:12px}
+.tag{gap:7px;font-size:13px;font-weight:700;color:var(--dim)}.tag:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.ok{color:var(--green)}.warn{color:#ffc485}
+.section{margin:24px 0 12px}.card,dialog{background:var(--panel);border:1px solid var(--line);border-radius:15px;padding:21px}
+.card+.card{margin-top:16px}.rows{padding:0 18px}
+.row{padding:15px 0;gap:14px}.row+.row{border-top:1px solid var(--line)}
+.row b,.tag,.profile b{font-weight:600}.row b,.row small{display:block;overflow-wrap:anywhere}.row small{margin-top:3px}
+.tile{height:42px;width:42px;display:grid;place-items:center;border-radius:13px;color:#ffac79;background:#372c28;flex:none}
+.tile.world{background:#213832;color:#94dab2}.tile.server{background:#263245;color:#adcefc}
+.tabs{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 22px;border-bottom:1px solid var(--line)}
+.tabs button{border:none;color:var(--dim);background:none;border-radius:0;padding:10px 13px 14px}
+.tabs button.selected{box-shadow:0 2px var(--orange);color:var(--orange)}
+.tabs button:hover{color:white}.muted{color:var(--dim)}
+.empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:38px 20px}
+.empty .tile{margin-bottom:14px;width:54px;height:54px;border-radius:16px}.empty svg{width:26px;height:26px}
+.empty p{max-width:410px}
+fieldset{padding:0;margin:16px 0;border:0;display:grid;gap:12px;grid-template-columns:repeat(2,1fr)}
+.profile{display:block;text-align:left;padding:20px;background:var(--panel);border-radius:13px}
+.profile.selected{border-color:var(--orange);background:#ff874810}
+.profile small{display:block;margin-top:6px;font-weight:400}
+.profile b{font-size:17px}
+.profile .details{margin-top:18px;display:grid;grid-template-columns:1fr 1fr;gap:6px;color:#e1e4e8;font-size:13px}
+.switch{padding:3px;border-radius:20px;min-height:25px;min-width:46px;height:26px;background:#505762;display:block}
+.switch:after{display:block;content:"";height:18px;width:18px;border-radius:20px;background:white}
+.switch.active{background:var(--orange)}.switch.active:after{margin-left:auto}
+.note{color:#ffb789;font-size:13px;line-height:1.5}
+.fine{font-size:13px;padding-top:8px}
+dialog{margin:auto;color:var(--fg);width:min(460px,90vw);padding:26px;box-shadow:0 20px 80px #0006}
+dialog::backdrop{background:#06080aba}dialog h2{margin-bottom:12px}dialog p{white-space:pre-wrap;max-height:40vh;overflow:auto}
+dialog label{display:block;margin:16px 0;color:var(--dim)}dialog input{display:block;width:100%;margin-top:6px}
+dialog .tools{margin-top:24px;justify-content:flex-end}
+progress{width:100%;accent-color:var(--orange);margin:12px 0;height:8px;border-radius:8px;overflow:hidden}
+progress[value]::-webkit-progress-bar{background:#353b43}
+progress[value]::-webkit-progress-value{border-radius:8px;background:var(--orange)}
+#progress{font-variant-numeric:tabular-nums}
+#stop{margin-top:14px}
+#percent{color:var(--orange);font-weight:600}
+dialog .line h2{margin:0}
+@media(prefers-reduced-motion:no-preference){
+ button{transition:background-color .14s,color .14s,border-color .14s,transform .14s,box-shadow .14s}
+ button svg{transition:transform .16s ease-out}
+ nav button:enabled:hover svg{transform:translateX(2px)}
+ .hero button:enabled:hover{transform:translateY(-2px);box-shadow:0 6px 18px #ed6d342c}
+ .hero button:enabled:hover svg{transform:translateY(2px)}
+ button:enabled:active,.hero button:enabled:active{transform:scale(.97);transition-duration:70ms}
+ .icon[aria-label=Refresh]:hover svg{transform:rotate(55deg)}
+ dialog[open]{animation:appear .18s ease-out}
+ dialog[open]::backdrop{animation:fade .16s ease-out}
+ progress[value]::-webkit-progress-value{transition:width .15s linear}
+ .switch.changed:after{animation:slide .17s ease-out}
+ .switch.active.changed:after{animation-name:slideOn}
+}
+@keyframes appear{from{opacity:0;transform:translateY(7px) scale(.99)}}
+@keyframes fade{from{opacity:0}}
+@keyframes slideOn{from{transform:translateX(-20px)}}
+@keyframes slide{from{transform:translateX(20px)}}
+#boot{padding:12vh 5vw}button.icon{min-width:38px}.row .tools{flex-shrink:0}
+@media(max-width:940px){body{grid-template-columns:174px 1fr}aside{padding:22px 10px}.brand{font-size:19px;gap:8px}.brand img{width:30px;height:30px}nav button{gap:10px;padding-left:12px}.hero{padding:24px}.profile{padding:14px}.tabs button{padding-inline:8px}.row{gap:9px}.tools{gap:5px}button{padding-inline:11px}.row .tile{display:none}}
+@media(max-width:780px){.row .tools{max-width:46%;justify-content:end}.row .tools button{font-size:13px}.profile .details{grid-template-columns:1fr}.line{flex-wrap:wrap}.hero h2{font-size:38px}.heading{gap:5px}main{padding:20px 16px}}
+</style>
+</head>
+<body>
+<aside><div class="brand">
+<img src="logo.svg" alt="">
+RustCraft</div><nav></nav><div class="foot" id="foot"></div></aside>
+<main><div id="view"><p id="boot">Starting RustCraft…</p></div></main>
+<dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+<script>
+'use strict';
+const $=s=>document.querySelector(s), modal=$('#modal'), view=$('#view');
+const glyph={
+ Play:'M5.5 5.25C5.5 3.7 7.1 2.9 8.45 3.7L20 10.4C21.25 11.15 21.25 12.85 20 13.6L8.45 20.3C7.1 21.1 5.5 20.3 5.5 18.75Z',
+ Library:'M10.4 3Q12 2.2 13.6 3L21 6.6Q22 7.1 21 7.6L13.6 11.2Q12 12 10.4 11.2L3 7.6Q2 7.1 3 6.6ZM2.6 12l7.8 3.8q1.6.8 3.2 0l7.8-3.8M2.6 16.7l7.8 3.8q1.6.8 3.2 0l7.8-3.8',
+ Worlds:'M21.6 12a9.6 9.6 0 1 1-19.2 0 9.6 9.6 0 1 1 19.2 0ZM2.4 12h19.2M16 12a4 9.6 0 1 1-8 0 4 9.6 0 1 1 8 0Z',
+ Servers:'M5 3h14q2.5 0 2.5 2.5v2Q21.5 10 19 10H5q-2.5 0-2.5-2.5v-2Q2.5 3 5 3ZM5 14h14q2.5 0 2.5 2.5v2Q21.5 21 19 21H5q-2.5 0-2.5-2.5v-2Q2.5 14 5 14ZM6.3 6.5h.8M6.3 17.5h.8',
+ Performance:'M5 19.5q-1.3 0-1.8-1.3a9.8 9.8 0 1 1 17.6 0q-.5 1.3-1.8 1.3ZM12 15l4.6-5.6M6 13h.8M12 7v.8M18 13h-.8',
+ Updates:'M12 3v12m-5-5 4 4q1 1 2 0l4-4M3 15v2.5Q3 21 6.5 21h11q3.5 0 3.5-3.5V15',
+ Folder:'M2.2 7q0-3 3-3h3q1.2 0 2.1 1l1 1q.9 1 2.2 1h5.3q3 0 3 3v7q0 3-3 3H5.2q-3 0-3-3ZM2.2 10.8h19.6',
+ Refresh:'M21 4v4.5Q21 10 19.5 10H15M3 20v-4.5Q3 14 4.5 14H9M20.7 9.4a9 9 0 0 0-16.4-2M3.3 14.6a9 9 0 0 0 16.4 2',
+ Plus:'M12 4v16M4 12h16', Right:'M4 12h15M13 6l5 5q1 1 0 2l-5 5',
+ Archive:'M4 3h16q1.5 0 1.5 1.5v2Q21.5 8 20 8H4q-1.5 0-1.5-1.5v-2Q2.5 3 4 3Zm.5 5v10q0 3 3 3h9q3 0 3-3V8M10 12h4',
+ Edit:'M4.4 15.4 16 3.8a3 3 0 0 1 4.2 4.2L8.6 19.6q-.6.6-1.4.8l-3.1.7q-1.5.3-1.2-1.2l.7-3.1q.2-.8.8-1.4ZM14 6l4 4',
+ Check:'M4 12l4.2 4.2q.8.8 1.6 0L20 6', Cloud:'M6.5 18H6a4.5 4.5 0 0 1-.7-8.9 6.8 6.8 0 0 1 13.4 0A4.5 4.5 0 0 1 18 18h-.5M12 11v9m-3.5-3.5 2.6 2.6q.9.9 1.8 0l2.6-2.6',
+ Copy:'M11 8h7q3 0 3 3v7q0 3-3 3h-7q-3 0-3-3v-7q0-3 3-3ZM4 16q-1-1-1-2.5V6q0-3 3-3h7.5Q15 3 16 4',
+ Cube:'M10.5 2.8q1.5-.8 3 0l6.4 3.3q1.6.8 1.6 2.6v6.6q0 1.8-1.6 2.6l-6.4 3.3q-1.5.8-3 0l-6.4-3.3q-1.6-.8-1.6-2.6V8.7q0-1.8 1.6-2.6ZM3 7l9 4.8L21 7M12 11.8v9.6',
+ Sun:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1M7 12a5 5 0 1 1 10 0 5 5 0 1 1-10 0Z',
+ Map:'M2.5 7Q2.5 5.5 4 5l3-1.4q1-.5 2 0L15 6q1 .5 2 0l3-1.4q1.5-.7 1.5 1v11.5q0 1.5-1.5 2l-3 1.4q-1 .5-2 0L9 18q-1-.5-2 0l-3 1.4q-1.5.7-1.5-1ZM8 3.5v14M16 6.5v14'
+}
+function icon(id){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="'+glyph[id]+'"/></svg>'}
+const escapeHTML=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=escapeHTML;
+const tabs=['Play','Library','Worlds','Servers','Performance','Updates']
+const kinds={mod:['Mods','Cube','Horizon .hmod, mod ZIPs or folders. Enable trusted mods after import.'],resource:['Resource packs','Library','ZIPs or folders with pack.mcmeta. Last enabled takes priority.'],shader:['Shaders','Sun','Classic shader ZIPs, .hshader or folders. Select one at a time.'],data:['Data packs','Map','Install into one world. Horizon manages activation in that world.']};
+let tab='Play',kind='mod',world='',s,latest,job,buttons=[],busy=false;
+function button(label,id,cb,cls='',title='',disabled=false){
+ const i=buttons.push(cb)-1
+ return `<button type="button" class="${cls}" data-id="${i}" ${title?'title="'+esc(title)+'" aria-label="'+esc(title)+'"':''} ${disabled?'disabled':''}>${id?icon(id):''}${label}</button>`
+}
+function mini(id,label,fn){return button('',id,fn,'flat icon',label)}
+function tile(id,style=''){return `<span class="tile ${style}">${icon(id)}</span>`}
+function row(id,name,info,actions,style=''){
+ return `<div class="row">${tile(id,style)}<div class="grow"><b>${esc(name)}</b><small>${esc(info)}</small></div><div class="tools">${actions}</div></div>`
+}
+function empty(id,title,info){return `<div class="card empty">${tile(id)}<h2>${esc(title)}</h2><p>${esc(info)}</p></div>`}
+function section(name,actions=''){return `<div class="line section"><h2>${name}</h2><div class="tools">${actions}</div></div>`}
+function rows(content){return '<div class="card rows">'+content+'</div>'}
+function toggle(active,fn,label){return button('','',fn,'switch '+(active?'active':''),label).replace('<button','<button role="switch" aria-checked="'+active+'"')}
+function rpc(req){
+ return new Promise((resolve,reject)=>{
+  job={resolve,reject}
+  window.desktop('__SESSION_KEY__',req).catch(e=>{job=null;reject(e)})
+ })
+}
+window.receive=msg=>{
+ if(msg.progress!==undefined){
+  if(!modal.open) return
+  const p=$('#progress');if(!p)return
+  p.textContent=msg.progress
+  const bar=$('progress')
+  const pct=$('#percent')
+  if(msg.fraction>=0){
+   bar.value=msg.fraction
+   pct.textContent=Math.round(bar.value*100)+'%'
+  }else{
+   bar.removeAttribute('value')
+   pct.textContent=''
+  }
+  return
+ }
+ const j=job;job=null
+ if(j)msg.error?j.reject(msg.error):j.resolve(msg.result)
+}
+function dialog(title,msg,fields='',action='OK',fn){
+ modal.innerHTML=`<form><h2 id="dialogTitle">${esc(title)}</h2><p>${esc(msg)}</p>${fields}<div class="tools">${fn?'<button type="button" id="dismiss">Cancel</button>':''}<button class="primary">${action}</button></div></form>`
+ modal.showModal()
+ if(fn)$('#dismiss').onclick=()=>modal.close()
+ $('form').onsubmit=e=>{e.preventDefault();const d=new FormData(e.target);modal.close();if(fn)fn(d)}
+}
+modal.oncancel=e=>{if(busy)e.preventDefault()}
+async function run(Action,args={}){
+ if(busy)return
+ busy=true
+ let failure
+ if(['prepare','import','backup','play','updates'].includes(Action)){
+  const label={prepare:args.Kind==='piston'?'Setting up Horizon':'Preparing Horizon',import:'Import content',backup:'Backing up world',play:'Starting Horizon',updates:'Checking Windows builds'}[Action]
+  modal.innerHTML=`<div class="line"><h2 id="dialogTitle">${label}</h2><span id="percent"></span></div><progress max="1" aria-labelledby="dialogTitle"></progress><p id="progress" role="status">Please wait…</p>${Action=='prepare'?'<button id="stop">Cancel</button>':''}`
+  modal.showModal()
+  if($('#stop'))$('#stop').onclick=()=>{window.desktop('__SESSION_KEY__',{Action:'cancel'});$('#stop').disabled=true;$('#stop').textContent='Cancelling…'}
+ }
+ try{
+  if(Action!='state'){
+   const result=await rpc({Action,...args})
+   if(Action=='updates')latest=result
+  }
+ }catch(e){failure=String(e)}
+ try{
+  s=await rpc({Action:'state',Kind:tab=='Library'?kind:'',World:world})
+  s.Worlds??=[];s.Servers??=[];s.Items??=[]
+  if(!s.Worlds.includes(world))world=s.Worlds[0]||''
+  render()
+ }catch(e){failure=String(e)}
+ busy=false;modal.close()
+ if(failure)dialog('RustCraft',failure==='context canceled'?
+  (args.Kind==='piston'?'Preparation cancelled. Verified downloads will be reused next time.':'Preparation cancelled.'):failure)
+}
+document.onclick=e=>{
+ const b=e.target.closest('button[data-id]')
+ if(b&&!busy&&!b.disabled)buttons[b.dataset.id]()
+}
+function go(t){tab=t;$('main').scrollTop=0;run('state')}
+function play(args={}){run('play',args)}
+function prepare(){
+ dialog(s.Ready?'Use local files?':'Prepare Horizon 26.4','Use your installed Java Edition files, including music and records. RustCraft verifies release files with Mojang. JDK 25 is required. Your worlds and settings stay in place.','','Prepare',()=>run('prepare'))
+}
+function piston(){
+ dialog('Download Minecraft 26.4?', 'For Minecraft Java Edition owners. RustCraft downloads about 380 MB from Mojang on a fresh install, then prepares Horizon with JDK 25.\n\nIncludes sound effects. For music and records, use your local Java Edition folder. Your worlds and settings stay in place.','','Download and prepare',()=>run('prepare',{Kind:'piston'}))
+}
+function home(){
+ const action=s.Ready?button('Play game','Play',()=>play(),'primary','',!s.Client):
+  s.Installed?button('Prepare game','Cloud',prepare,'primary'):button('Download &amp; prepare','Cloud',piston,'primary')
+ const subtitle=s.Ready?'Resources ready to play':s.Installed?'Use your installed Java Edition files':'Get Minecraft files directly from Mojang'
+ const cloud=s.Managed?'Prepared from Mojang · Verify or repair your files':s.Installed?'Download a separate copy for Horizon':'About 380 MB · Files checked during download'
+ const local=s.Installed?s.Config.Minecraft:'Optional · Choose your .minecraft folder to include music'
+ return `<div class="hero"><canvas id="land" width="420" height="154"></canvas><div class="eyebrow">JAVA EDITION &nbsp; / &nbsp; 26.4</div><h2>Horizon</h2>
+ <p>${subtitle}</p>${action}</div>
+ ${section('Game files',button('Open folder','Folder',()=>run('folder'),'flat'))}
+ ${rows(row('Cloud','Mojang Piston',cloud,s.Ready||s.Installed?button(s.Managed?'Verify &amp; repair':'Download files','',piston):'<span class="tag">Java 26.4</span>')+
+ row('Folder','Local installation',local,(s.Installed&&s.Ready?button('Use local files','',prepare,'flat'):'')+button('Choose folder','',()=>run('minecraft')))+
+ row('Cube','Java Development Kit','JDK 25 is only needed for preparation.',button('Get JDK 25','Right',()=>run('jdk'),'flat')))}
+ ${section('Workspace',button('Library','Right',()=>go('Library'),'flat'))}
+ ${rows(row('Worlds','Local worlds',s.Worlds.length+' saved',button('Manage','',()=>go('Worlds')),'world')+
+ row('Servers','Multiplayer',s.Servers.length+' saved',button('Manage','',()=>go('Servers')),'server'))}`
+}
+function archive(Name,Kind){dialog('Move to archive?',Name+' will move out of the game folder into the local archive. You can import it again.','','Archive',()=>run('archive',{Kind,Name,World:world}))}
+function archives(){return button('Archive','Archive',()=>run('backups'),'flat')}
+function library(){
+ const [label,id,desc]=kinds[kind],missing=kind==='data'&&!world
+ const imp=Folder=>run('import',{Kind:kind,World:world,Folder})
+ return `<div class="tabs">${Object.keys(kinds).map(k=>button(kinds[k][0],'',()=>{kind=k;run('state')},kind==k?'selected':'')).join('')}</div>
+ ${kind=='data'&&world?'<label>World &nbsp; <select id="world">'+s.Worlds.map(w=>'<option '+(w==world?'selected':'')+'>'+esc(w)+'</option>').join('')+'</select></label>':''}
+ ${section(label,archives()+button('Folder','Folder',()=>imp(true),'','Import folder',missing)+button('Import files','Plus',()=>imp(false),'primary','',missing))}
+ <p>${desc}</p><br>
+ ${s.Items.length?rows(s.Items.map(it=>row(id,it.Title,it.Problem||it.Name,
+ (kind!='data'&&!it.Problem?toggle(it.Enabled,()=>run('toggle',{Name:it.Name,Kind:kind,Enabled:!it.Enabled}),'Enable '+it.Name):'')+mini('Archive','Archive '+it.Name,()=>archive(it.Name,kind)))).join('')):
+ empty(id,missing?'Choose a world first':'Nothing installed yet',missing?'Import a save in Worlds or create one in game.':'Import files together or select an unpacked folder.')}`
+}
+function worlds(){
+ return section('Local saves',archives()+button('Import world','Plus',()=>run('import',{Kind:'world'}),'primary'))+
+ (s.Worlds.length? rows(s.Worlds.map(w=>row('Worlds',w,'saves / '+w,
+ mini('Copy','Back up '+w,()=>run('backup',{Kind:'world',Name:w}))+mini('Archive','Archive '+w,()=>archive(w,'world'))+
+ button('Play','Play',()=>play({World:w}),'','',!s.Ready||!s.Client),'world')).join('')):
+ empty('Worlds','Your worlds will appear here','Create a world in Horizon or import a copy of a folder that contains level.dat.'))+
+ '<p class="fine">Backups and archived saves can be restored using Import world. Prepare the game on Play before opening a world.</p>'
+}
+function serverForm(old){
+ dialog(old?'Edit server':'Add server','Enter a hostname or IP with an optional port.',
+ `<label>Name<input name="name" required maxlength="64" placeholder="My server" value="${esc(old?.Name)}"></label><label>Address<input name="address" required maxlength="255" placeholder="play.example.com:25565" value="${esc(old?.Address)}"></label>`,
+ 'Save',d=>run(old?'edit':'add',{Name:d.get('name'),Address:d.get('address'),Previous:old?.Address||''}))
+}
+function servers(){
+ return section('Saved servers',button('Add server','Plus',()=>serverForm(),'primary'))+
+ (s.Servers.length?rows(s.Servers.map(v=>row('Servers',v.Name,v.Address,
+ mini('Edit','Edit server',()=>serverForm(v))+mini('Archive','Remove server',()=>dialog('Remove server?',v.Address,'','Remove',()=>run('forget',{Previous:v.Address})))+
+ button('Join','Right',()=>play({Address:v.Address}),'','',!s.Ready||!s.Client),'server')).join('')):
+ empty('Servers','No saved servers','Save a server here or in the Horizon multiplayer menu.'))+
+ '<p class="fine">Uses Horizon’s servers.dat. This launcher does not sign you in to Microsoft. Online-mode servers require a signed-in session.</p>'
+}
+function performance(){
+ const c=s.Config
+ const cards={'Efficiency':['Laptops and quieter play',60,8,70,6],'Balanced':['General desktop play',90,12,85,8],'High refresh':['Fast displays and lighter scenes',144,10,75,6],'Quality':['Native resolution and longer views',90,18,100,10]}
+ const set=(Enabled,Profile)=>run('profile',{Enabled,Profile})
+ return `<div class="card line"><div><h2>Use RustCraft performance settings</h2><p>${c.Enabled?'Applied for each session. Original values return on exit.':'Off. Horizon controls your graphics settings.'}</p></div>${toggle(c.Enabled,()=>set(!c.Enabled,c.Profile),'Use RustCraft performance settings')}</div>
+ ${section('Desktop profiles')}<fieldset ${!c.Enabled?'disabled':''}>${Object.entries(cards).map(([name,[desc,fps,d,scale,sim]])=>
+ button(`<div class="line"><b>${name}</b>${c.Enabled&&c.Profile==name?icon('Check'):''}</div><small>${desc}</small><div class="details"><span>${fps} FPS cap</span><span>${d} chunks</span><span>${scale==100?'100% fixed':scale+'–100% dynamic'}</span><span>Simulation ${sim}</span></div>`,'',()=>set(true,name),'profile '+(c.Enabled&&name==c.Profile?'selected':''))).join('')}</fieldset>
+ <p>Profiles turn off VSync while active. Dynamic resolution adjusts the 3D view and keeps the interface sharp. Actual FPS depends on your hardware and shader pack.</p>`
+}
+function updates(){
+ return rows(row('Cube','RustCraft for Windows','Horizon 26.4 · Client '+s.Revision.slice(0,8),button('Check for updates','Refresh',()=>run('updates'),'primary')))+
+ section('Windows builds',button('View on GitHub','Right',()=>run('download'),'flat'))+(latest?rows(row('Updates',latest.Current?'Current build':'Different build available',latest.Title+' · '+latest.Date+' · '+latest.SHA.slice(0,8),button('Open build','Right',()=>run('download')))):
+ empty('Updates','Check on demand','Compare your client with the most recent successful Windows build on GitHub.'))+
+ '<p class="fine">Download the x64 or ARM64 executable while signed in to GitHub. Close Horizon and RustCraft, then replace the launcher in the same folder. Your game data stays in place.</p>'
+}
+function render(){
+ const sectionKey=tab==='Library'?tab+kind:tab
+ const previous=view.dataset.section
+ const switches=new Map([...view.querySelectorAll('.switch')].map(el=>[el.getAttribute('aria-label'),el.getAttribute('aria-checked')]))
+ buttons=[]
+ $('nav').innerHTML=tabs.map(t=>button(t,t,()=>go(t),tab===t?'current':'')).join('')
+ $('#foot').innerHTML=`<div class="tag ${s.Ready?'ok':'warn'}">${s.Ready?'Ready to play':'Setup needed'}</div><small>Horizon 26.4</small>`
+ view.innerHTML=`<div class="heading"><h1>${tab}</h1><div class="tools">${mini('Refresh','Refresh',()=>run('state'))}${tab=='Play'?button('Performance','Performance',()=>go('Performance'),'flat'):mini('Folder','Open game folder',()=>run('folder'))}</div></div>
+ ${!s.Client?'<p class="note">Close and reopen RustCraft to restore the missing game files.</p>':''}
+ ${s.Problem?'<p class="note">'+esc(s.Problem)+'</p>':''}
+ ${({Play:home,Library:library,Worlds:worlds,Servers:servers,Performance:performance,Updates:updates})[tab]()}`
+ if($('#world'))$('#world').onchange=e=>{world=e.target.value;run('state')}
+ if($('#land'))landscape($('#land'))
+ view.dataset.section=sectionKey
+ if(previous!==sectionKey){
+  if(matchMedia('(prefers-reduced-motion: no-preference)').matches){
+   view.animate([{opacity:.4,transform:'translateY(5px)'},{opacity:1,transform:'translateY(0)'}],{duration:175,easing:'ease-out'})
+  }
+ }else{
+  view.querySelectorAll('.switch').forEach(el=>{
+   const old=switches.get(el.getAttribute('aria-label'))
+   if(old!==undefined&&old!==el.getAttribute('aria-checked'))el.classList.add('changed')
+  })
+ }
+}
+// A single low-resolution drawing, never an animation loop.
+function landscape(canvas){
+ const ctx=canvas.getContext('2d')
+ let seed=72
+ const rnd=()=>((seed=seed*16807%2147483647)/2147483647)
+ const box=(x,y,w,h,color)=>{ctx.fillStyle=color;ctx.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h))}
+ const sky=ctx.createLinearGradient(0,0,0,110)
+ ;['#524979','#ad668d','#fa926a','#ffbc72','#ffe0a7'].forEach((c,i)=>sky.addColorStop(i/4,c))
+ box(0,0,420,154,sky)
+ const glow=ctx.createRadialGradient(288,57,8,288,57,81)
+ glow.addColorStop(0,'#fff1a8');glow.addColorStop(.36,'#ffb55588');glow.addColorStop(1,'#ffc45800')
+ box(0,0,420,130,glow)
+ box(276,44,25,25,'#fff4c4')
+ for(let i=0;i<20;i++){
+  const x=rnd()*440,y=4+rnd()*47
+  box(x,y,9+rnd()*34,2,'#ffba8e88');box(x+7,y-3,8+rnd()*14,3,'#ef979477')
+ }
+ for(const [x,y] of [[324,36],[332,32],[336,38],[228,26]]){
+  box(x,y,2,1,'#684162');box(x+2,y+1,2,1,'#684162');box(x+4,y,2,1,'#684162')
+ }
+ function pine(x,y,h,shadow,light){
+  const q=Math.max(1,Math.floor(h/12))
+  box(x-q/2,y-h,q,h,shadow)
+  for(let i=0;i<4;i++){
+   const radius=q*(i+1)
+   box(x-radius,y-h+q*(i*2+1),radius*2+1,q*2,shadow)
+   box(x-radius,y-h+q*(i*2+1),radius,q,light)
+  }
+ }
+ for(const [layer,color,lit] of [[0,'#c57874','#e69377'],[1,'#925b76','#c17a7a'],[2,'#564365','#875779']]){
+  for(let x=0;x<422;x+=3){
+   const gap=Math.min(1,Math.abs(x-286)/110)
+   let y=88+layer*10-gap*(39+Math.sin(x*.065+layer*3)*11+Math.sin(x*.14)*4)-rnd()*3
+   y=Math.round(y/3)*3
+   box(x,y,3,120-y,color);box(x,y,3,2,lit)
+   if(layer>0&&rnd()<.48)pine(x,y+3,5+10*rnd(),color,lit)
+  }
+ }
+ const water=ctx.createLinearGradient(0,101,0,154)
+ water.addColorStop(0,'#ffae77');water.addColorStop(.3,'#cc7579');water.addColorStop(1,'#514665')
+ box(0,103,420,54,water)
+ for(let i=0;i<240;i++){
+  const x=rnd()*220+180,y=103+rnd()*50
+  box(x,y,2+rnd()*10,1,Math.abs(x-284)<12+rnd()*18?'#ffcc7e':'#613c6033')
+ }
+ for(const [y,l,r,base,top] of [[107,256,336,'#533b55','#ae645b'],[116,231,373,'#392e46','#885255'],[132,205,355,'#29243b','#623b48'],[150,244,326,'#191a2b','#4b303f']]){
+  for(let i=0;i<2;i++){
+   for(let j=0;j<28;j++){
+    let x=i?r+j*8:l-j*8,level=y-Math.floor((j+rnd()*2)/3)*5
+    box(x,level,8,160-level,base);box(x,level,8,2,top)
+    if(rnd()>.6)pine(x+4,level,10+rnd()*16,base,top)
+   }
+  }
+ }
+ for(const [x,y,h] of [[186,119,40],[209,122,31],[361,140,54],[396,126,87],[382,128,54],[418,125,62],[162,109,58]])pine(x,y,h,'#191a2b','#39283f')
+}
+document.addEventListener('dragover',e=>e.preventDefault())
+document.addEventListener('drop',e=>e.preventDefault())
+run('state')
+</script></body></html>
