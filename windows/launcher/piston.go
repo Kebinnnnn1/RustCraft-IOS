@@ -85,7 +85,7 @@ func (l library) windows(arch string, names map[string]bool) bool {
 
 // Only called with the verified release and index. The network never supplies
 // destination roots. Use Mojang's content addresses and deduplicate objects.
-func makePlan(v release, index []byte, arch string) (plan, error) {
+func makePlan(v release, index []byte, arch string, effects bool) (plan, error) {
 	var p plan
 	client := v.Downloads.Client
 	if v.ID != version || client.SHA1 != clientHash || len(v.Libraries) == 0 {
@@ -124,6 +124,9 @@ func makePlan(v release, index []byte, arch string) (plan, error) {
 			continue
 		}
 		if name == "minecraft/sounds.json" || strings.HasPrefix(name, "minecraft/sounds/") {
+			if !effects {
+				continue
+			}
 			p.sounds[name] = o
 		} else if name != "pack.mcmeta" && !strings.HasPrefix(name, "minecraft/") {
 			continue
@@ -213,8 +216,8 @@ send:
 	wg.Wait()
 	return context.Cause(ctx)
 }
-func (a *App) installGame(ctx context.Context, v release, index []byte) (plan, error) {
-	p, err := makePlan(v, index, runtime.GOARCH)
+func (a *App) installGame(ctx context.Context, v release, index []byte, effects bool) (plan, error) {
+	p, err := makePlan(v, index, runtime.GOARCH, effects)
 	if err != nil {
 		return p, err
 	}

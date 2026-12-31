@@ -42,7 +42,7 @@ func sampleRelease(t *testing.T) (release, []byte) {
 func TestWindowsDownloadPlan(t *testing.T) {
 	v, index := sampleRelease(t)
 	for arch, native := range map[string]string{"amd64": "natives-windows.jar", "arm64": "natives-windows-arm64.jar"} {
-		p, err := makePlan(v, index, arch)
+		p, err := makePlan(v, index, arch, true)
 		must(t, err)
 		want := map[string]bool{
 			"versions/26.4/26.4.jar": true, "libraries/common.jar": true, "libraries/" + native: true,
@@ -59,25 +59,53 @@ func TestWindowsDownloadPlan(t *testing.T) {
 		}
 	}
 }
+func TestSkipSoundEffects(t *testing.T) {
+	v, index := sampleRelease(t)
+	for _, arch := range []string{"amd64", "arm64"} {
+		p, err := makePlan(v, index, arch, false)
+		must(t, err)
+		if len(p.sounds) != 0 || len(p.files) != 4 {
+			t.Fatalf("%s: unexpected silent plan: %+v", arch, p)
+		}
+		for _, f := range p.files {
+			if f.host == objectHost && f.hash != strings.Repeat("c", 40) {
+				t.Fatalf("unexpected asset %s", f.name)
+			}
+		}
+	}
+
+	a := fixture(t)
+	stage := a.private("prepared")
+	resources(t, stage)
+	put(t, join(stage, ".piston"), version)
+	if a.state(Request{}).SkipEffects {
+		t.Fatal("sound effects should be selected by default")
+	}
+	put(t, join(stage, ".no-effects"), "")
+	if !a.state(Request{}).SkipEffects {
+		t.Fatal("repair did not remember the choice")
+	}
+}
+
 func TestInvalidDownloadPlan(t *testing.T) {
 	v, index := sampleRelease(t)
 	for _, s := range []string{"../outside", "C:/outside", "/outside", "unsafe\\file", "bad//name"} {
 		f := &v.Libraries[0].Downloads.Artifact
 		f.Path = s
 		f.URL = "https://" + libraryHost + "/" + s
-		if _, err := makePlan(v, index, "amd64"); err == nil {
+		if _, err := makePlan(v, index, "amd64", true); err == nil {
 			t.Fatalf("accepted %s", s)
 		}
 	}
 	v, index = sampleRelease(t)
 	for _, value := range []string{"minecraft/sounds/../../../outside", "C:/x", "../escape"} {
 		data := strings.Replace(string(index), "minecraft/sounds/example.ogg", value, 1)
-		if _, err := makePlan(v, []byte(data), "amd64"); err == nil {
+		if _, err := makePlan(v, []byte(data), "amd64", true); err == nil {
 			t.Fatalf("accepted %s", value)
 		}
 	}
 	v.Libraries[0].Downloads.Artifact.URL = "https://example.org/common.jar"
-	if _, err := makePlan(v, index, "amd64"); err == nil {
+	if _, err := makePlan(v, index, "amd64", true); err == nil {
 		t.Fatal("unexpected library origin")
 	}
 }
@@ -125,7 +153,7 @@ func TestVerifiedTransferAndRepair(t *testing.T) {
 func TestEffectStaging(t *testing.T) {
 	a := fixture(t)
 	v, index := sampleRelease(t)
-	p, err := makePlan(v, index, "arm64")
+	p, err := makePlan(v, index, "arm64", true)
 	must(t, err)
 	object := a.private("minecraft", objectPath(abcHash))
 	put(t, object, "abc")

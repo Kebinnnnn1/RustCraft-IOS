@@ -7,7 +7,8 @@ mouse and controller support. It needs a GPU and driver supported by Horizon.
 
 ## Play on Windows
 
-1. Download **RustCraft-x64.exe** for Intel or AMD, or **RustCraft-arm64.exe**
+1. From the [latest release](https://github.com/Kebinnnnn1/RustCraft-IOS/releases/latest),
+   download **RustCraft-x64.exe** for Intel or AMD, or **RustCraft-arm64.exe**
    for Windows on Arm. One file contains the launcher, Horizon client, WebAssembly
    support, preparation tools and license notices.
 2. If upgrading a Build 27 folder, close the game and put the new executable
@@ -20,13 +21,23 @@ mouse and controller support. It needs a GPU and driver supported by Horizon.
    inside the game folder. Windows may prompt you to install the
    [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
    If **Play game** appears, skip preparation.
-4. Before the first preparation, install [JDK 25](https://adoptium.net/temurin/releases/?version=25&os=windows&package=jdk)
-   with PATH or JAVA_HOME enabled, then reopen RustCraft.
+4. Preparation needs JDK 25. RustCraft checks `JAVA_HOME` and `PATH` for an
+   existing JDK. If needed, leave **Download Microsoft OpenJDK 25** checked
+   during preparation, or choose **Download JDK 25** under **Game files**.
+   The launcher downloads about 220 MB directly from Microsoft and verifies
+   the archive's SHA-256 before extracting it. Allow 650 MB of free space
+   for Java setup. The private copy stays under `.rustcraft` and is used by
+   the preparation process without changing system settings or requiring a restart.
+   Use **Reinstall** to replace a damaged copy. Cancelling a Java download
+   discards the partial archive.
 5. Minecraft Java Edition owners can choose either source.
    - **Download & prepare** fetches the pinned 26.4 client and server, Windows
      libraries, language files, sound effects and other required assets from
      Mojang's Piston service and official file hosts. Allow about 380 MB for a
-     fresh download plus disk space for the prepared resources. If a local
+     fresh download plus disk space for the prepared resources. Clear **Include
+     sound effects** for a smaller download. **Verify & repair** remembers
+     this choice and lets you change it later. Existing verified downloads
+     stay cached. Music and records require a local installation. If a local
      installation is detected, use **Download files** in the Mojang Piston row.
    - **Prepare game** uses an existing installation, including music and records.
      Use **Choose folder** if your 26.4 installation is outside %APPDATA%\.minecraft.
@@ -58,8 +69,8 @@ Horizon preparation fails. Minecraft files are never bundled in the executable.
 - **Performance** is off by default. Opt in to temporarily change FPS, VSync,
   render distance, simulation distance, 3D scale and dynamic resolution. Other
   settings remain under Horizon's control. Disabling profiles leaves them alone.
-- **Updates** checks the latest successful Windows workflow on main on demand.
-  Open the build and download the matching artifact from GitHub while signed in.
+- **Updates** checks the latest GitHub Release on demand.
+  Open the release and download the matching Windows executable.
   Close the game and launcher and replace just the downloaded executable.
   The next launch repairs or updates the bundled files while preserving your data.
 
@@ -68,8 +79,14 @@ the .rustcraft directory when updating, including any pending settings recovery.
 
 ## Build from source
 
-Run **Actions → RustCraft Windows client → Run workflow** and select x64,
-arm64 or both. The workflow runs manually, separately from the iPhone build.
+Every push to `main` builds both Windows architectures. Once both jobs succeed,
+the workflow publishes the two standalone EXEs together in a GitHub Release
+tagged `windows-<run number>` at the exact commit that was built. A failed
+build leaves the previous release available. Re-run the failed jobs to retry.
+
+For an artifact-only test, select **Actions → RustCraft Windows client →
+Run workflow** and choose x64, arm64 or both. Manual runs never publish.
+
 Each Windows job builds the client and preparer from source, compiles the
 launcher, checks the PE architecture and runs the executable's `--verify-bundle`
 self-test in a temporary folder. The upload step uses `archive: false` to deliver

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -16,8 +17,7 @@ import (
 
 const version = "26.4"
 const repo = "Kebinnnnn1/RustCraft-IOS"
-const workflow = "https://github.com/" + repo + "/actions/workflows/windows.yml"
-const jdk = "https://adoptium.net/temurin/releases/?version=25&os=windows&package=jdk"
+const releases = "https://github.com/" + repo + "/releases/latest"
 
 var revision = "798abd42a58bcbf8cc2de9c06d41604d065af35c"
 var join = filepath.Join
@@ -29,25 +29,25 @@ type Config struct {
 }
 type Request struct {
 	Action, Kind, World, Name, Address, Previous, Profile string
-	Enabled, Folder                                       bool
+	Enabled, Folder, SkipEffects                          bool
 }
 type State struct {
 	Config                             Config
 	Ready, Client, Installed, Managed  bool
+	PrivateJDK, SystemJDK, SkipEffects bool
 	Root, Resources, Revision, Problem string
 	Worlds                             []string
 	Servers                            []Server
 	Items                              []Item
 }
 type App struct {
-	root      string
-	programs  string
-	config    Config
-	progress  func(string, float64)
-	choose    func(string, bool) ([]string, error)
-	open      func(string) error
-	setupCmd  func(*exec.Cmd)
-	latestRun int64
+	root     string
+	programs string
+	config   Config
+	progress func(string, float64)
+	choose   func(string, bool) ([]string, error)
+	open     func(string) error
+	setupCmd func(*exec.Cmd)
 }
 
 func file(p string) bool { s, e := os.Stat(p); return e == nil && s.Mode().IsRegular() }
@@ -132,6 +132,9 @@ func (a *App) resources() string {
 func (a *App) state(r Request) State {
 	p := a.resources()
 	s := State{Config: a.config, Root: a.root, Ready: p != "", Managed: p != "" && file(join(p, ".piston")), Resources: p, Client: file(a.program("horizon-client.exe")), Installed: file(clientJar(a.config.Minecraft)), Revision: revision}
+	s.SkipEffects = s.Managed && file(join(p, ".no-effects"))
+	s.PrivateJDK = a.privateJDK()
+	s.SystemJDK = !s.PrivateJDK && systemJDK()
 	es, e := os.ReadDir(a.path("saves"))
 	if e != nil && !os.IsNotExist(e) {
 		s.Problem = e.Error()
@@ -185,7 +188,7 @@ func (a *App) run(ctx context.Context, r Request) (any, error) {
 		c.Minecraft = paths[0]
 		return nil, a.save(c)
 	case "prepare":
-		err := a.prepare(ctx, r.Kind == "piston")
+		err := a.prepare(ctx, r.Kind == "piston", !r.SkipEffects)
 		if err != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -206,18 +209,15 @@ func (a *App) run(ctx context.Context, r Request) (any, error) {
 		}
 		return nil, a.open(p)
 	case "jdk":
-		return nil, a.open(jdk)
+		err := a.installJDK(ctx, jdks[runtime.GOARCH])
+		if err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
 	case "updates":
-		u, err := updates(ctx)
-		if err == nil {
-			a.latestRun = u.Run
-		}
-		return u, err
+		return updates(ctx)
 	case "download":
-		if a.latestRun > 0 {
-			return nil, a.open(fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, a.latestRun))
-		}
-		return nil, a.open(workflow)
+		return nil, a.open(releases)
 	}
 	return nil, errors.New("Unknown action")
 }

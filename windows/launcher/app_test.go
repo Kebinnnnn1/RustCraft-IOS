@@ -255,11 +255,22 @@ func TestPinnedDownloadAndUpdates(t *testing.T) {
 	if calls != 2 {
 		t.Fatal("cache miss")
 	}
-	body = "{\"workflow_runs\":[{\"head_sha\":\"" + revision + "\",\"id\":1}]}"
+	body = `{"target_commitish":"` + revision + `","assets":[]}`
+	if _, e := updates(ctx); e == nil {
+		t.Fatal("accepted a release without the Windows executable")
+	}
+	body = `{"target_commitish":"` + revision + `","assets":[{"name":"RustCraft-x64.exe"},{"name":"RustCraft-arm64.exe"}]}`
 	u, e := updates(ctx)
 	must(t, e)
 	if !u.Current {
 		t.Fatal(u)
+	}
+	var opened string
+	a.open = func(url string) error { opened = url; return nil }
+	_, e = a.run(ctx, Request{Action: "download"})
+	must(t, e)
+	if opened != "https://github.com/"+repo+"/releases/latest" {
+		t.Fatal(opened)
 	}
 	if _, e := fetch(ctx, "https://bad.example/test", "piston-meta.mojang.com"); e == nil {
 		t.Fatal("unchecked host")
@@ -268,7 +279,7 @@ func TestPinnedDownloadAndUpdates(t *testing.T) {
 func TestIncompleteSetupKeepsExistingResources(t *testing.T) {
 	a := fixture(t)
 	resources(t, a.path(version))
-	if e := a.prepare(context.Background(), false); e == nil || !prepared(a.path(version)) {
+	if e := a.prepare(context.Background(), false, true); e == nil || !prepared(a.path(version)) {
 		t.Fatal("lost existing files")
 	}
 }

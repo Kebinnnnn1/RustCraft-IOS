@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -29,6 +30,9 @@ const clientHash = "4c2bf9e253762186ec9d85a4583ace96caa2a82e"
 var httpClient = &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func fetch(ctx context.Context, address, host string) (io.ReadCloser, error) {
+	return fetchWithClient(ctx, httpClient, address, host)
+}
+func fetchWithClient(ctx context.Context, client *http.Client, address, host string) (io.ReadCloser, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Scheme != "https" || u.Host != host || u.User != nil {
 		return nil, errors.New("Unexpected download origin")
@@ -38,7 +42,7 @@ func fetch(ctx context.Context, address, host string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "RustCraft-Desktop")
-	res, err := httpClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +110,7 @@ func (a *App) downloadFile(ctx context.Context, name, address, host, expected st
 	return p, os.Rename(tmp.Name(), p)
 }
 func clientJar(m string) string { return join(m, "versions", version, version+".jar") }
-func (a *App) prepare(ctx context.Context, managed bool) error {
+func (a *App) prepare(ctx context.Context, managed, effects bool) error {
 	root := a.program("SetupFiles")
 	program := a.program("horizon-prepare.exe")
 	if !file(program) || !file(join(root, "research-lock.json")) || !file(a.program(oraclePath)) {
@@ -176,7 +180,7 @@ func (a *App) prepare(ctx context.Context, managed bool) error {
 	var downloads plan
 	args := []string{"--root", root, "--output", stage, "--prepare", "--minecraft-dir", m, "--version-json", manifest, "--server-jar", server, "--progress", "json"}
 	if managed {
-		downloads, e = a.installGame(ctx, v, indexData)
+		downloads, e = a.installGame(ctx, v, indexData, effects)
 		if e != nil {
 			return e
 		}
@@ -197,9 +201,7 @@ func (a *App) prepare(ctx context.Context, managed bool) error {
 		args = append(args, "--complete")
 	}
 	a.progress("Preparing resources with JDK 25", start)
-	cmd := exec.CommandContext(ctx, program, args...)
-	cmd.Dir = a.root
-	a.setupCmd(cmd)
+	cmd := a.prepareCommand(ctx, program, args...)
 	log, e := os.Create(a.private("prepare.log"))
 	if e != nil {
 		return e
@@ -251,7 +253,12 @@ func (a *App) prepare(ctx context.Context, managed bool) error {
 		return scan.Err()
 	}
 	if managed {
-		if e = a.installEffects(ctx, stage, downloads); e != nil {
+		if effects {
+			e = a.installEffects(ctx, stage, downloads)
+		} else {
+			e = write(join(stage, ".no-effects"), nil)
+		}
+		if e != nil {
 			return e
 		}
 		a.progress("Checking Horizon resources", .98)
@@ -294,32 +301,34 @@ func (a *App) prepare(ctx context.Context, managed bool) error {
 
 type Update struct {
 	SHA, Date, Title string
-	Run              int64
 	Current          bool
 }
 
 func updates(ctx context.Context) (Update, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	body, e := fetch(ctx, "https://api.github.com/repos/"+repo+"/actions/workflows/windows.yml/runs?branch=main&status=success&per_page=1", "api.github.com")
+	body, e := fetch(ctx, "https://api.github.com/repos/"+repo+"/releases/latest", "api.github.com")
 	if e != nil {
 		return Update{}, e
 	}
 	defer body.Close()
-	var list struct {
-		Runs []struct {
-			ID    int64
-			SHA   string `json:"head_sha"`
-			Title string `json:"display_title"`
-			Date  string `json:"updated_at"`
-		} `json:"workflow_runs"`
+	var release struct {
+		SHA    string `json:"target_commitish"`
+		Title  string `json:"name"`
+		Date   string `json:"published_at"`
+		Assets []struct{ Name string }
 	}
-	if err := json.NewDecoder(io.LimitReader(body, 2<<20)).Decode(&list); err != nil {
+	if err := json.NewDecoder(io.LimitReader(body, 2<<20)).Decode(&release); err != nil {
 		return Update{}, err
 	}
-	if len(list.Runs) == 0 {
-		return Update{}, errors.New("No successful Windows builds found on main")
+	name := "RustCraft-x64.exe"
+	if runtime.GOARCH == "arm64" {
+		name = "RustCraft-arm64.exe"
 	}
-	run := list.Runs[0]
-	return Update{run.SHA, strings.Split(run.Date, "T")[0], run.Title, run.ID, revision == run.SHA}, nil
+	for _, asset := range release.Assets {
+		if asset.Name == name && validHash(release.SHA) {
+			return Update{release.SHA, strings.Split(release.Date, "T")[0], release.Title, revision == release.SHA}, nil
+		}
+	}
+	return Update{}, errors.New("No compatible Windows release found")
 }

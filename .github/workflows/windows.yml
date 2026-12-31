@@ -1,5 +1,7 @@
 name: RustCraft Windows client
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       architecture:
@@ -14,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON(inputs.architecture == 'both' && '["x64","arm64"]' || format('["{0}"]', inputs.architecture)) }}
+        arch: ${{ fromJSON((github.event_name == 'push' || inputs.architecture == 'both') && '["x64","arm64"]' || format('["{0}"]', inputs.architecture)) }}
     runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
     timeout-minutes: 180
     steps:
@@ -40,6 +42,60 @@ jobs:
       - name: Deliver RustCraft executable
         uses: actions/upload-artifact@v7
         with:
+          name: RustCraft-${{ matrix.arch }}.exe
           path: local-build/RustCraft-${{ matrix.arch }}.exe
           archive: false
+          overwrite: true
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: windows-release
+      queue: max
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: RustCraft-*.exe
+          merge-multiple: true
+          skip-decompress: true
+          path: dist
+      - name: Publish both verified executables
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=(RustCraft-x64.exe RustCraft-arm64.exe)
+          for file in "${files[@]}"; do
+            if [[ ! -s "$file" || $(head -c 2 "$file") != MZ ]]; then
+              echo "::error::Missing or invalid executable: $file"
+              exit 1
+            fi
+          done
+          tag="windows-$GITHUB_RUN_NUMBER"
+          # A slower build must not replace a newer release as Latest.
+          releases=$(gh api "repos/$GH_REPO/releases?per_page=100")
+          newest=$(jq '[.[] | select(.draft == false) | .tag_name | select(test("^windows-[0-9]+$")) | split("-")[1] | tonumber] | max // 0' <<< "$releases")
+          latest=true
+          if (( newest > GITHUB_RUN_NUMBER )); then latest=false; fi
+
+          # Resume an interrupted upload without changing an already published release.
+          draft=$(jq -r --arg tag "$tag" '.[] | select(.tag_name == $tag) | .draft' <<< "$releases")
+          if [[ "$draft" == false ]]; then
+            echo "$tag has already been published"
+            exit 0
+          fi
+          if [[ "$draft" != true ]]; then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" \
+              --title "RustCraft for Windows #$GITHUB_RUN_NUMBER" \
+              --notes "Download RustCraft-x64.exe for Intel or AMD, or RustCraft-arm64.exe for Windows on Arm. Open the EXE to prepare Horizon 26.4. The launcher can install a private copy of JDK 25. [Setup and upgrade instructions](https://github.com/$GH_REPO/blob/$GITHUB_SHA/windows/README.md)"
+          fi
+          gh release upload "$tag" "${files[@]}" --clobber
+          gh release edit "$tag" --target "$GITHUB_SHA" --draft=false --latest="$latest"

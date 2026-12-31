@@ -72,6 +72,8 @@ fieldset{padding:0;margin:16px 0;border:0;display:grid;gap:12px;grid-template-co
 dialog{margin:auto;color:var(--fg);width:min(460px,90vw);padding:26px;box-shadow:0 20px 80px #0006}
 dialog::backdrop{background:#06080aba}dialog h2{margin-bottom:12px}dialog p{white-space:pre-wrap;max-height:40vh;overflow:auto}
 dialog label{display:block;margin:16px 0;color:var(--dim)}dialog input{display:block;width:100%;margin-top:6px}
+dialog label.setup-option{display:flex;align-items:flex-start;gap:10px;color:var(--fg);font-size:13px}
+.setup-option input{flex:none;width:17px;height:17px;min-height:0;padding:0;margin:2px 0 0;accent-color:var(--orange)}
 dialog .tools{margin-top:24px;justify-content:flex-end}
 progress{width:100%;accent-color:var(--orange);margin:12px 0;height:8px;border-radius:8px;overflow:hidden}
 progress[value]::-webkit-progress-bar{background:#353b43}
@@ -181,18 +183,27 @@ function dialog(title,msg,fields='',action='OK',fn){
  $('form').onsubmit=e=>{e.preventDefault();const d=new FormData(e.target);modal.close();if(fn)fn(d)}
 }
 modal.oncancel=e=>{if(busy)e.preventDefault()}
-async function run(Action,args={}){
+async function run(Action,args={},withJDK=false){
  if(busy)return
  busy=true
  let failure
- if(['prepare','import','backup','play','updates'].includes(Action)){
-  const label={prepare:args.Kind==='piston'?'Setting up Horizon':'Preparing Horizon',import:'Import content',backup:'Backing up world',play:'Starting Horizon',updates:'Checking Windows builds'}[Action]
-  modal.innerHTML=`<div class="line"><h2 id="dialogTitle">${label}</h2><span id="percent"></span></div><progress max="1" aria-labelledby="dialogTitle"></progress><p id="progress" role="status">Please wait…</p>${Action=='prepare'?'<button id="stop">Cancel</button>':''}`
+ if(['prepare','jdk','import','backup','play','updates'].includes(Action)){
+  const label={jdk:'Installing JDK 25',prepare:args.Kind==='piston'?'Setting up Horizon':'Preparing Horizon',import:'Import content',backup:'Backing up world',play:'Starting Horizon',updates:'Checking releases'}[Action]
+  modal.innerHTML=`<div class="line"><h2 id="dialogTitle">${label}</h2><span id="percent"></span></div><progress max="1" aria-labelledby="dialogTitle"></progress><p id="progress" role="status">Please wait…</p>${['prepare','jdk'].includes(Action)?'<button id="stop">Cancel</button>':''}`
   modal.showModal()
   if($('#stop'))$('#stop').onclick=()=>{window.desktop('__SESSION_KEY__',{Action:'cancel'});$('#stop').disabled=true;$('#stop').textContent='Cancelling…'}
  }
  try{
   if(Action!='state'){
+   if(withJDK){
+    $('#dialogTitle').textContent='Installing JDK 25'
+    await rpc({Action:'jdk'})
+    if($('#stop').disabled)throw 'context canceled'
+    $('#dialogTitle').textContent='Preparing Horizon'
+    $('progress').removeAttribute('value')
+    $('#percent').textContent=''
+    $('#progress').textContent='Checking game files…'
+   }
    const result=await rpc({Action,...args})
    if(Action=='updates')latest=result
   }
@@ -205,7 +216,7 @@ async function run(Action,args={}){
  }catch(e){failure=String(e)}
  busy=false;modal.close()
  if(failure)dialog('RustCraft',failure==='context canceled'?
-  (args.Kind==='piston'?'Preparation cancelled. Verified downloads will be reused next time.':'Preparation cancelled.'):failure)
+  (Action==='jdk'?'JDK download cancelled.':args.Kind==='piston'?'Preparation cancelled. Verified downloads will be reused next time.':'Preparation cancelled.'):failure)
 }
 document.onclick=e=>{
  const b=e.target.closest('button[data-id]')
@@ -213,24 +224,31 @@ document.onclick=e=>{
 }
 function go(t){tab=t;$('main').scrollTop=0;run('state')}
 function play(args={}){run('play',args)}
+function installJDK(){
+ dialog(s.PrivateJDK?'Reinstall JDK 25?':'Download JDK 25?', 'RustCraft will download Microsoft OpenJDK 25 (about 220 MB), verify it and install it in your game folder. Your system Java settings stay the same.','','Download',()=>run('jdk'))
+}
+function jdkOption(){
+ return s.PrivateJDK||s.SystemJDK?'':'<label class="setup-option"><input type="checkbox" name="jdk" checked>Download Microsoft OpenJDK 25 for RustCraft (about 220 MB). Uncheck to use an existing JDK 25.</label>'
+}
 function prepare(){
- dialog(s.Ready?'Use local files?':'Prepare Horizon 26.4','Use your installed Java Edition files, including music and records. RustCraft verifies release files with Mojang. JDK 25 is required. Your worlds and settings stay in place.','','Prepare',()=>run('prepare'))
+ dialog(s.Ready?'Use local files?':'Prepare Horizon 26.4','Use your installed Java Edition files, including music and records. RustCraft verifies release files with Mojang. JDK 25 is required. Your worlds and settings stay in place.',jdkOption(),'Prepare',d=>run('prepare',{},d.has('jdk')))
 }
 function piston(){
- dialog('Download Minecraft 26.4?', 'For Minecraft Java Edition owners. RustCraft downloads about 380 MB from Mojang on a fresh install, then prepares Horizon with JDK 25.\n\nIncludes sound effects. For music and records, use your local Java Edition folder. Your worlds and settings stay in place.','','Download and prepare',()=>run('prepare',{Kind:'piston'}))
+ const audio=`<label class="setup-option"><input type="checkbox" name="effects" ${s.SkipEffects?'':'checked'}>Include sound effects</label>`
+ dialog('Download Minecraft 26.4?', 'For Minecraft Java Edition owners. A fresh download with sound effects is about 380 MB. RustCraft checks the files and prepares Horizon with JDK 25.\n\nFor music and records, use your local Java Edition folder.',audio+jdkOption(),'Download and prepare',d=>run('prepare',{Kind:'piston',SkipEffects:!d.has('effects')},d.has('jdk')))
 }
 function home(){
  const action=s.Ready?button('Play game','Play',()=>play(),'primary','',!s.Client):
   s.Installed?button('Prepare game','Cloud',prepare,'primary'):button('Download &amp; prepare','Cloud',piston,'primary')
  const subtitle=s.Ready?'Resources ready to play':s.Installed?'Use your installed Java Edition files':'Get Minecraft files directly from Mojang'
- const cloud=s.Managed?'Prepared from Mojang · Verify or repair your files':s.Installed?'Download a separate copy for Horizon':'About 380 MB · Files checked during download'
+ const cloud=s.SkipEffects?'Sound effects off · Verify & repair to add them':s.Managed?'Prepared from Mojang · Verify or repair your files':s.Installed?'Download a separate copy for Horizon':'About 380 MB · Files checked during download'
  const local=s.Installed?s.Config.Minecraft:'Optional · Choose your .minecraft folder to include music'
  return `<div class="hero"><canvas id="land" width="420" height="154"></canvas><div class="eyebrow">JAVA EDITION &nbsp; / &nbsp; 26.4</div><h2>Horizon</h2>
  <p>${subtitle}</p>${action}</div>
  ${section('Game files',button('Open folder','Folder',()=>run('folder'),'flat'))}
  ${rows(row('Cloud','Mojang Piston',cloud,s.Ready||s.Installed?button(s.Managed?'Verify &amp; repair':'Download files','',piston):'<span class="tag">Java 26.4</span>')+
  row('Folder','Local installation',local,(s.Installed&&s.Ready?button('Use local files','',prepare,'flat'):'')+button('Choose folder','',()=>run('minecraft')))+
- row('Cube','Java Development Kit','JDK 25 is only needed for preparation.',button('Get JDK 25','Right',()=>run('jdk'),'flat')))}
+ row('Cube','Java Development Kit',s.PrivateJDK?'JDK 25 ready · Installed by RustCraft':s.SystemJDK?'System JDK 25 detected':'JDK 25 is only needed for preparation.',button(s.PrivateJDK?'Reinstall':s.SystemJDK?'Get private copy':'Download JDK 25','Cloud',installJDK,'flat')))}
  ${section('Workspace',button('Library','Right',()=>go('Library'),'flat'))}
  ${rows(row('Worlds','Local worlds',s.Worlds.length+' saved',button('Manage','',()=>go('Worlds')),'world')+
  row('Servers','Multiplayer',s.Servers.length+' saved',button('Manage','',()=>go('Servers')),'server'))}`
@@ -280,9 +298,9 @@ function performance(){
 }
 function updates(){
  return rows(row('Cube','RustCraft for Windows','Horizon 26.4 · Client '+s.Revision.slice(0,8),button('Check for updates','Refresh',()=>run('updates'),'primary')))+
- section('Windows builds',button('View on GitHub','Right',()=>run('download'),'flat'))+(latest?rows(row('Updates',latest.Current?'Current build':'Different build available',latest.Title+' · '+latest.Date+' · '+latest.SHA.slice(0,8),button('Open build','Right',()=>run('download')))):
- empty('Updates','Check on demand','Compare your client with the most recent successful Windows build on GitHub.'))+
- '<p class="fine">Download the x64 or ARM64 executable while signed in to GitHub. Close Horizon and RustCraft, then replace the launcher in the same folder. Your game data stays in place.</p>'
+ section('Windows releases',button('View on GitHub','Right',()=>run('download'),'flat'))+(latest?rows(row('Updates',latest.Current?'Current build':'Different build available',latest.Title+' · '+latest.Date+' · '+latest.SHA.slice(0,8),button('Open release','Right',()=>run('download')))):
+ empty('Updates','Check on demand','Compare your client with the latest Windows release on GitHub.'))+
+ '<p class="fine">Download the x64 or ARM64 executable from GitHub Releases. Close Horizon and RustCraft, then replace the launcher in the same folder. Your game data stays in place.</p>'
 }
 function render(){
  const sectionKey=tab==='Library'?tab+kind:tab
