@@ -23,11 +23,13 @@ var revision = "798abd42a58bcbf8cc2de9c06d41604d065af35c"
 var join = filepath.Join
 
 type Config struct {
-	Minecraft string
-	Profile   string
-	Enabled   bool
+	Minecraft      string
+	Profile        string
+	Enabled        bool
+	MinimizeToTray bool
 }
 type Request struct {
+	Offset                                                int
 	Action, Kind, World, Name, Address, Previous, Profile string
 	Enabled, Folder, SkipEffects                          bool
 }
@@ -41,13 +43,15 @@ type State struct {
 	Items                              []Item
 }
 type App struct {
-	root     string
-	programs string
-	config   Config
-	progress func(string, float64)
-	choose   func(string, bool) ([]string, error)
-	open     func(string) error
-	setupCmd func(*exec.Cmd)
+	catalog     packPage
+	gameRunning func(bool)
+	root        string
+	programs    string
+	config      Config
+	progress    func(string, float64)
+	choose      func(string, bool) ([]string, error)
+	open        func(string) error
+	setupCmd    func(*exec.Cmd)
 }
 
 func file(p string) bool { s, e := os.Stat(p); return e == nil && s.Mode().IsRegular() }
@@ -168,6 +172,14 @@ func (a *App) run(ctx context.Context, r Request) (any, error) {
 	switch r.Action {
 	case "state":
 		return a.state(r), nil
+	case "tray":
+		c := a.config
+		c.MinimizeToTray = r.Enabled
+		return nil, a.save(c)
+	case "searchPacks":
+		return a.searchPacks(ctx, r.Name, r.Offset)
+	case "installPack":
+		return a.installPack(ctx, r.Name)
 	case "profile":
 		if _, ok := profiles[r.Profile]; !ok {
 			return nil, errors.New("Choose a desktop profile")
@@ -258,7 +270,14 @@ func (a *App) play(r Request) (result error) {
 	cmd.Stdout = log
 	cmd.Stderr = log
 	a.setupCmd(cmd)
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("Could not start Horizon: %w", err)
+	}
+	if a.config.MinimizeToTray && a.gameRunning != nil {
+		a.gameRunning(true)
+		defer a.gameRunning(false)
+	}
+	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("Horizon stopped (%v). See .rustcraft/last-launch.log", err)
 	}
 	return nil

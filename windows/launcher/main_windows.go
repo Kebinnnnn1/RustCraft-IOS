@@ -155,6 +155,9 @@ func main() {
 	}
 	m, e := windows.CreateFile(wide(join(root, ".rustcraft.lock")), windows.GENERIC_WRITE, 0, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_HIDDEN, 0)
 	if e != nil {
+		if activateExisting(root) {
+			return
+		}
 		notice("Close any running copy of RustCraft and check that the game folder is writable. " + e.Error())
 		return
 	}
@@ -208,7 +211,37 @@ func main() {
 	defer w.Destroy()
 	w.SetSize(int(min(width, px(740))), int(min(height, px(500))), webview.HintMin)
 	owner := uintptr(w.Window())
-	app.choose = func(k string, f bool) ([]string, error) { return pick(owner, k, f) }
+	tray := &launcherTray{window: owner}
+	if err := tray.attach(root); err != nil {
+		log.Printf("Tray unavailable: %v", err)
+	} else {
+		app.gameRunning = func(running bool) { w.Dispatch(func() { tray.game(running) }) }
+	}
+	// Run native modal dialogs on the owner's STA after the WebView callback
+	// returns. Only the worker waits for selection and copies the files.
+	closed := make(chan struct{})
+	app.choose = func(k string, f bool) ([]string, error) {
+		type selection struct {
+			paths []string
+			err   error
+		}
+		ch := make(chan selection, 1)
+		w.Dispatch(func() {
+			focus, _, _ := user.NewProc("GetFocus").Call()
+			paths, err := pick(owner, k, f)
+			user.NewProc("EnableWindow").Call(owner, 1)
+			if focus != 0 {
+				user.NewProc("SetFocus").Call(focus)
+			}
+			ch <- selection{paths, err}
+		})
+		select {
+		case result := <-ch:
+			return result.paths, result.err
+		case <-closed:
+			return nil, context.Canceled
+		}
+	}
 	// Only the embedded document knows this launch's capability. No web server,
 	// shell strings, caller-selected executable paths or generic URL handlers.
 	key := rand.Text()
@@ -223,6 +256,10 @@ func main() {
 	err = w.Bind("desktop", func(token string, r Request) error {
 		if token != key {
 			return fmt.Errorf("Untrusted document")
+		}
+		if r.Action == "hideTray" {
+			w.Dispatch(tray.hide)
+			return nil
 		}
 		if r.Action == "cancel" {
 			if cancel != nil {
@@ -245,8 +282,12 @@ func main() {
 			if e != nil {
 				reply["error"] = e.Error()
 			}
-			w.Dispatch(func() { busy = false; cancel = nil })
-			send(reply)
+			b, _ := json.Marshal(reply)
+			w.Dispatch(func() {
+				busy = false
+				cancel = nil
+				w.Eval("window.receive(" + string(b) + ")")
+			})
 		}()
 		return nil
 	})
@@ -256,6 +297,7 @@ func main() {
 	}
 	w.SetHtml(launcherPage(key))
 	w.Run()
+	close(closed)
 	if cancel != nil {
 		cancel()
 	}

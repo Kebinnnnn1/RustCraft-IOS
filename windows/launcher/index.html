@@ -30,8 +30,8 @@ aside{background:#15181d;border-right:1px solid #282c32;padding:30px 16px 20px;d
 .brand{font-size:22px;font-weight:700;letter-spacing:-.8px;padding:0 10px 38px}.brand img{width:38px;height:38px}
 nav{display:grid;gap:5px}nav button{justify-content:start;border:0;background:none;color:#b2b9c5;padding:13px 16px;gap:14px}
 nav .current,.selected{background:#ff87481c;color:#ff945b}
-nav button:nth-child(5){margin-top:24px;position:relative}
-nav button:nth-child(5):before{content:"";position:absolute;height:1px;background:var(--line);left:12px;right:12px;top:-15px}
+nav button:nth-child(6){margin-top:24px;position:relative}
+nav button:nth-child(6):before{content:"";position:absolute;height:1px;background:var(--line);left:12px;right:12px;top:-15px}
 .foot{margin-top:auto;padding:26px 12px 0}.foot b{font-size:13px}.foot small{display:block;margin-top:5px;color:#88929e}
 main{overflow:auto;scrollbar-color:#383c43 transparent;padding:30px clamp(20px,3.5vw,60px) 42px}
 #view{max-width:1150px;margin:auto}
@@ -74,6 +74,11 @@ dialog::backdrop{background:#06080aba}dialog h2{margin-bottom:12px}dialog p{whit
 dialog label{display:block;margin:16px 0;color:var(--dim)}dialog input{display:block;width:100%;margin-top:6px}
 dialog label.setup-option{display:flex;align-items:flex-start;gap:10px;color:var(--fg);font-size:13px}
 .setup-option input{flex:none;width:17px;height:17px;min-height:0;padding:0;margin:2px 0 0;accent-color:var(--orange)}
+.pack-search{display:flex;gap:8px;margin:18px 0}
+.pack-search input{min-width:0;flex:1}
+.pack-results .row{align-items:flex-start}
+.pack-results small{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.pack-results .meta{color:#ffb37e;font-size:12px;margin-top:6px}
 dialog .tools{margin-top:24px;justify-content:flex-end}
 progress{width:100%;accent-color:var(--orange);margin:12px 0;height:8px;border-radius:8px;overflow:hidden}
 progress[value]::-webkit-progress-bar{background:#353b43}
@@ -135,8 +140,10 @@ const glyph={
 function icon(id){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="'+glyph[id]+'"/></svg>'}
 const escapeHTML=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const esc=escapeHTML;
-const tabs=['Play','Library','Worlds','Servers','Performance','Updates']
+glyph.Downloads=glyph.Cloud;
+const tabs=['Play','Library','Downloads','Worlds','Servers','Performance','Updates']
 const kinds={mod:['Mods','Cube','Horizon .hmod, mod ZIPs or folders. Enable trusted mods after import.'],resource:['Resource packs','Library','ZIPs or folders with pack.mcmeta. Last enabled takes priority.'],shader:['Shaders','Sun','Classic shader ZIPs, .hshader or folders. Select one at a time.'],data:['Data packs','Map','Install into one world. Horizon manages activation in that world.']};
+let catalog,installedPack;
 let tab='Play',kind='mod',world='',s,latest,job,buttons=[],busy=false;
 function button(label,id,cb,cls='',title='',disabled=false){
  const i=buttons.push(cb)-1
@@ -180,49 +187,64 @@ function dialog(title,msg,fields='',action='OK',fn){
  modal.innerHTML=`<form><h2 id="dialogTitle">${esc(title)}</h2><p>${esc(msg)}</p>${fields}<div class="tools">${fn?'<button type="button" id="dismiss">Cancel</button>':''}<button class="primary">${action}</button></div></form>`
  modal.showModal()
  if(fn)$('#dismiss').onclick=()=>modal.close()
- $('form').onsubmit=e=>{e.preventDefault();const d=new FormData(e.target);modal.close();if(fn)fn(d)}
+ $('dialog form').onsubmit=e=>{e.preventDefault();const d=new FormData(e.target);modal.close();if(fn)fn(d)}
 }
 modal.oncancel=e=>{if(busy)e.preventDefault()}
 async function run(Action,args={},withJDK=false){
  if(busy)return
  busy=true
  let failure
- if(['prepare','jdk','import','backup','play','updates'].includes(Action)){
-  const label={jdk:'Installing JDK 25',prepare:args.Kind==='piston'?'Setting up Horizon':'Preparing Horizon',import:'Import content',backup:'Backing up world',play:'Starting Horizon',updates:'Checking releases'}[Action]
-  modal.innerHTML=`<div class="line"><h2 id="dialogTitle">${label}</h2><span id="percent"></span></div><progress max="1" aria-labelledby="dialogTitle"></progress><p id="progress" role="status">Please wait…</p>${['prepare','jdk'].includes(Action)?'<button id="stop">Cancel</button>':''}`
-  modal.showModal()
-  if($('#stop'))$('#stop').onclick=()=>{window.desktop('__SESSION_KEY__',{Action:'cancel'});$('#stop').disabled=true;$('#stop').textContent='Cancelling…'}
- }
  try{
-  if(Action!='state'){
-   if(withJDK){
-    $('#dialogTitle').textContent='Installing JDK 25'
-    await rpc({Action:'jdk'})
-    if($('#stop').disabled)throw 'context canceled'
-    $('#dialogTitle').textContent='Preparing Horizon'
-    $('progress').removeAttribute('value')
-    $('#percent').textContent=''
-    $('#progress').textContent='Checking game files…'
+  if(['prepare','jdk','import','backup','play','updates','searchPacks','installPack'].includes(Action)){
+   const label={searchPacks:'Searching Modrinth',installPack:'Installing resource pack',jdk:'Installing JDK 25',prepare:args.Kind==='piston'?'Setting up Horizon':'Preparing Horizon',import:'Import content',backup:'Backing up world',play:'Starting Horizon',updates:'Checking releases'}[Action]
+   modal.innerHTML=`<div class="line"><h2 id="dialogTitle">${label}</h2><span id="percent"></span></div><progress max="1" aria-labelledby="dialogTitle"></progress><p id="progress" role="status">Please wait…</p>${['prepare','jdk','searchPacks','installPack'].includes(Action)?'<button id="stop">Cancel</button>':''}`
+   if(Action==='play'&&s.Config.MinimizeToTray){
+    modal.insertAdjacentHTML('beforeend','<button id="hideTray">Minimize to tray</button>')
+    $('#hideTray').onclick=()=>window.desktop('__SESSION_KEY__',{Action:'hideTray'})
    }
-   const result=await rpc({Action,...args})
-   if(Action=='updates')latest=result
+   modal.showModal()
+   if($('#stop'))$('#stop').onclick=()=>{window.desktop('__SESSION_KEY__',{Action:'cancel'});$('#stop').disabled=true;$('#stop').textContent='Cancelling…'}
   }
- }catch(e){failure=String(e)}
- try{
-  s=await rpc({Action:'state',Kind:tab=='Library'?kind:'',World:world})
-  s.Worlds??=[];s.Servers??=[];s.Items??=[]
-  if(!s.Worlds.includes(world))world=s.Worlds[0]||''
-  render()
- }catch(e){failure=String(e)}
- busy=false;modal.close()
+  try{
+   if(Action!='state'){
+    if(withJDK){
+     $('#dialogTitle').textContent='Installing JDK 25'
+     await rpc({Action:'jdk'})
+     if($('#stop').disabled)throw 'context canceled'
+     $('#dialogTitle').textContent='Preparing Horizon'
+     $('progress').removeAttribute('value')
+     $('#percent').textContent=''
+     $('#progress').textContent='Checking game files…'
+    }
+    const result=await rpc({Action,...args})
+    if(Action=='updates')latest=result
+    if(Action=='searchPacks'){catalog=result;installedPack=null;$('main').scrollTop=0}
+    if(Action=='installPack')installedPack={id:args.Name,name:result}
+    if(Action=='archive'||Action=='import')installedPack=null
+   }
+  }catch(e){failure=String(e)}
+  try{
+   s=await rpc({Action:'state',Kind:tab=='Library'?kind:'',World:world})
+   s.Worlds??=[];s.Servers??=[];s.Items??=[]
+   if(!s.Worlds.includes(world))world=s.Worlds[0]||''
+   render()
+  }catch(e){failure=String(e)}
+ }finally{
+  busy=false
+  modal.close()
+ }
  if(failure)dialog('RustCraft',failure==='context canceled'?
-  (Action==='jdk'?'JDK download cancelled.':args.Kind==='piston'?'Preparation cancelled. Verified downloads will be reused next time.':'Preparation cancelled.'):failure)
+  (['installPack','searchPacks'].includes(Action)?'Modrinth request cancelled.':Action==='jdk'?'JDK download cancelled.':args.Kind==='piston'?'Preparation cancelled. Verified downloads will be reused next time.':'Preparation cancelled.'):failure)
 }
 document.onclick=e=>{
  const b=e.target.closest('button[data-id]')
  if(b&&!busy&&!b.disabled)buttons[b.dataset.id]()
 }
-function go(t){tab=t;$('main').scrollTop=0;run('state')}
+function go(t){
+ tab=t;$('main').scrollTop=0
+ if(t==='Downloads'&&!catalog)searchPacks('',0)
+ else run('state')
+}
 function play(args={}){run('play',args)}
 function installJDK(){
  dialog(s.PrivateJDK?'Reinstall JDK 25?':'Download JDK 25?', 'RustCraft will download Microsoft OpenJDK 25 (about 220 MB), verify it and install it in your game folder. Your system Java settings stay the same.','','Download',()=>run('jdk'))
@@ -251,7 +273,8 @@ function home(){
  row('Cube','Java Development Kit',s.PrivateJDK?'JDK 25 ready · Installed by RustCraft':s.SystemJDK?'System JDK 25 detected':'JDK 25 is only needed for preparation.',button(s.PrivateJDK?'Reinstall':s.SystemJDK?'Get private copy':'Download JDK 25','Cloud',installJDK,'flat')))}
  ${section('Workspace',button('Library','Right',()=>go('Library'),'flat'))}
  ${rows(row('Worlds','Local worlds',s.Worlds.length+' saved',button('Manage','',()=>go('Worlds')),'world')+
- row('Servers','Multiplayer',s.Servers.length+' saved',button('Manage','',()=>go('Servers')),'server'))}`
+ row('Servers','Multiplayer',s.Servers.length+' saved',button('Manage','',()=>go('Servers')),'server')+
+ row('Cube','Minimize to tray','Hide RustCraft while playing. Click the tray icon or reopen RustCraft to restore it.',toggle(s.Config.MinimizeToTray,()=>run('tray',{Enabled:!s.Config.MinimizeToTray}),'Minimize to tray')))}`
 }
 function archive(Name,Kind){dialog('Move to archive?',Name+' will move out of the game folder into the local archive. You can import it again.','','Archive',()=>run('archive',{Kind,Name,World:world}))}
 function archives(){return button('Archive','Archive',()=>run('backups'),'flat')}
@@ -261,10 +284,27 @@ function library(){
  return `<div class="tabs">${Object.keys(kinds).map(k=>button(kinds[k][0],'',()=>{kind=k;run('state')},kind==k?'selected':'')).join('')}</div>
  ${kind=='data'&&world?'<label>World &nbsp; <select id="world">'+s.Worlds.map(w=>'<option '+(w==world?'selected':'')+'>'+esc(w)+'</option>').join('')+'</select></label>':''}
  ${section(label,archives()+button('Folder','Folder',()=>imp(true),'','Import folder',missing)+button('Import files','Plus',()=>imp(false),'primary','',missing))}
- <p>${desc}</p><br>
+ <div class="line"><p>${desc}</p>${kind==='resource'?button('Browse Modrinth','Cloud',()=>go('Downloads'),'flat'):''}</div><br>
  ${s.Items.length?rows(s.Items.map(it=>row(id,it.Title,it.Problem||it.Name,
  (kind!='data'&&!it.Problem?toggle(it.Enabled,()=>run('toggle',{Name:it.Name,Kind:kind,Enabled:!it.Enabled}),'Enable '+it.Name):'')+mini('Archive','Archive '+it.Name,()=>archive(it.Name,kind)))).join('')):
  empty(id,missing?'Choose a world first':'Nothing installed yet',missing?'Import a save in Worlds or create one in game.':'Import files together or select an unpacked folder.')}`
+}
+function searchPacks(Name,Offset){run('searchPacks',{Name,Offset})}
+function resourceLibrary(){kind='resource';go('Library')}
+function downloads(){
+ const hits=catalog?.Hits||[], offset=catalog?.Offset||0, query=catalog?.Query||''
+ const list=hits.map(p=>{
+  const done=installedPack?.id===p.project_id
+  const install=()=>dialog('Download resource pack?',p.Title+' by '+p.Author+' will be checked and added to your Library. Enable it there when ready.','','Download',()=>run('installPack',{Name:p.project_id}))
+  return `<div class="row">${tile('Library','server')}<div class="grow"><b>${esc(p.Title)}</b><small>${esc(p.Description)}</small><div class="meta">${esc(p.Author)} · ${Number(p.Downloads).toLocaleString()} downloads</div></div>${done?button('In Library','Check',resourceLibrary,'flat'):button('Download','Cloud',install)}</div>`
+ }).join('')
+ const pages=button('Previous','',()=>searchPacks(query,offset-12),'flat','',offset===0)+button('Next','Right',()=>searchPacks(query,offset+12),'flat','',!catalog?.More)
+ return `<div class="line"><h2>Modrinth</h2>${button('Resource packs','Library',resourceLibrary,'flat')}</div>
+ <p>Minecraft 26.4 resource packs only. Java mods cannot run in Horizon.</p>
+ <form class="pack-search"><input aria-label="Search resource packs" maxlength="120" type="search" value="${esc(query)}" placeholder="Search Modrinth resource packs"><button class="primary">Search</button></form>
+ ${installedPack?'<p class="note">'+esc(installedPack.name)+' installed. Enable it in Library → Resource packs.</p>':''}
+ ${section(query?'Search results':'Popular resource packs',pages)}
+ ${hits.length?'<div class="card rows pack-results">'+list+'</div>':empty('Cloud',catalog?'No matching packs':'Search Modrinth','Try another search for 26.4 resource packs.')}`
 }
 function worlds(){
  return section('Local saves',archives()+button('Import world','Plus',()=>run('import',{Kind:'world'}),'primary'))+
@@ -309,10 +349,11 @@ function render(){
  buttons=[]
  $('nav').innerHTML=tabs.map(t=>button(t,t,()=>go(t),tab===t?'current':'')).join('')
  $('#foot').innerHTML=`<div class="tag ${s.Ready?'ok':'warn'}">${s.Ready?'Ready to play':'Setup needed'}</div><small>Horizon 26.4</small>`
- view.innerHTML=`<div class="heading"><h1>${tab}</h1><div class="tools">${mini('Refresh','Refresh',()=>run('state'))}${tab=='Play'?button('Performance','Performance',()=>go('Performance'),'flat'):mini('Folder','Open game folder',()=>run('folder'))}</div></div>
+ view.innerHTML=`<div class="heading"><h1>${tab}</h1><div class="tools">${mini('Refresh','Refresh',()=>tab==='Downloads'?searchPacks(catalog?.Query||'',catalog?.Offset||0):run('state'))}${tab=='Play'?button('Performance','Performance',()=>go('Performance'),'flat'):mini('Folder','Open game folder',()=>run('folder'))}</div></div>
  ${!s.Client?'<p class="note">Close and reopen RustCraft to restore the missing game files.</p>':''}
  ${s.Problem?'<p class="note">'+esc(s.Problem)+'</p>':''}
- ${({Play:home,Library:library,Worlds:worlds,Servers:servers,Performance:performance,Updates:updates})[tab]()}`
+ ${({Play:home,Library:library,Downloads:downloads,Worlds:worlds,Servers:servers,Performance:performance,Updates:updates})[tab]()}`
+ if($('.pack-search'))$('.pack-search').onsubmit=e=>{e.preventDefault();searchPacks($('.pack-search input').value.trim(),0)}
  if($('#world'))$('#world').onchange=e=>{world=e.target.value;run('state')}
  if($('#land'))landscape($('#land'))
  view.dataset.section=sectionKey

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -41,7 +42,7 @@ func fetchWithClient(ctx context.Context, client *http.Client, address, host str
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "RustCraft-Desktop")
+	req.Header.Set("User-Agent", repo+"/desktop (https://github.com/"+repo+")")
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -56,6 +57,9 @@ func digest(expected string) hash.Hash {
 	if len(expected) == 40 {
 		return sha1.New()
 	} // Mojang's artifact identifier
+	if len(expected) == 128 {
+		return sha512.New()
+	}
 	return sha256.New()
 }
 func verified(p, expected string) bool {

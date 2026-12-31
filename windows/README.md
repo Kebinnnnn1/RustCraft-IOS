@@ -61,6 +61,16 @@ Horizon preparation fails. Minecraft files are never bundled in the executable.
   (.hmod), resource packs or a shader in the list. Native mods require a custom build.
   Data packs install into the selected save's datapacks folder. Horizon controls
   activation inside that world. Archive removes content from the active folder.
+- **Downloads** searches Modrinth for Minecraft 26.4 resource packs. Choose a
+  pack and confirm the download. RustCraft checks the stable release ZIP against
+  its size and SHA-512, then validates the archive before adding it to **Library →
+  Resource packs**. Enable it there. Some packs require Java-only features
+  that Horizon does not implement. Java mods are excluded.
+- **Play → Workspace → Minimize to tray** is off by default. Turn it on to hide
+  the launcher when Horizon starts. Click the RustCraft tray icon or open the
+  launcher again for the same game folder to restore the running window.
+  While the game runs, minimizing or closing that window returns it to the
+  tray. The launcher reappears when the game exits.
 - **Worlds** lists saves with level.dat. Import a folder, launch a save directly,
   create a backup or archive a world. To restore, open Archive and import the
   saved folder under its timestamp. Existing saves are never merged.
