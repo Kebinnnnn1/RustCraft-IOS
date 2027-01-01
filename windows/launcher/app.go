@@ -30,11 +30,16 @@ type Config struct {
 	MicrophoneGrant string
 }
 type Request struct {
+	Host                                                  HostConfig
+	Picks                                                 []string
+	AcceptEULA                                            bool
 	Offset                                                int
 	Action, Kind, World, Name, Address, Previous, Profile string
 	Enabled, Folder, SkipEffects                          bool
 }
 type State struct {
+	Hosted                             []Hosted
+	HostStatus                         HostStatus
 	Config                             Config
 	Ready, Client, Installed, Managed  bool
 	PrivateJDK, SystemJDK, SkipEffects bool
@@ -44,6 +49,9 @@ type State struct {
 	Items                              []Item
 }
 type App struct {
+	host        *hostSession
+	hostCatalog packPage
+	picks       map[string]hostPick
 	catalog     packPage
 	restart     func(string, string) error
 	gameRunning func(bool)
@@ -150,6 +158,11 @@ func (a *App) state(r Request) State {
 			s.Worlds = append(s.Worlds, d.Name())
 		}
 	}
+	s.HostStatus = a.hostStatus()
+	s.Hosted, e = a.hosts()
+	if e != nil {
+		s.Problem = "Cannot read hosted servers. " + e.Error()
+	}
 	s.Servers, e = a.servers(nil)
 	if e != nil {
 		s.Problem = "Cannot read servers.dat. " + e.Error()
@@ -171,7 +184,33 @@ func (a *App) state(r Request) State {
 	return s
 }
 func (a *App) run(ctx context.Context, r Request) (any, error) {
+	if (r.Action == "prepare" || r.Action == "installUpdate") && a.hostStatus().Active {
+		return nil, errors.New("Stop your hosted server first so it can save")
+	}
 	switch r.Action {
+	case "saveHost":
+		return nil, a.saveHost(ctx, r)
+	case "pickHost":
+		return a.pickHost(r)
+	case "clearHostPicks":
+		a.picks = nil
+		return nil, nil
+	case "hostEULA":
+		return nil, a.open("https://aka.ms/MinecraftEULA")
+	case "searchHostPacks":
+		page, err := searchPackPage(ctx, r.Name, r.Offset)
+		if err == nil {
+			a.hostCatalog = page
+		}
+		return page, err
+	case "chooseHostPack":
+		return a.chooseHostPack(ctx, r.Name)
+	case "packChecksum":
+		return a.packChecksum()
+	case "hostStatus":
+		return a.hostStatus(), nil
+	case "hostLog", "hostFolder", "startHost", "stopHost", "joinHost", "hostWhitelist":
+		return a.hostAction(r)
 	case "state":
 		return a.state(r), nil
 	case "microphone":
@@ -250,8 +289,10 @@ func (a *App) run(ctx context.Context, r Request) (any, error) {
 	}
 	return nil, errors.New("Unknown action")
 }
-func (a *App) play(r Request) (result error) {
-	res := a.resources()
+func (a *App) play(r Request) error {
+	return a.playWithResources(r, a.resources())
+}
+func (a *App) playWithResources(r Request, res string) (result error) {
 	if res == "" {
 		return errors.New("Prepare Horizon 26.4 before playing")
 	}

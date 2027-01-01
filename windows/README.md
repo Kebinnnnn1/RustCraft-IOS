@@ -99,6 +99,88 @@ Horizon preparation fails. Minecraft files are never bundled in the executable.
 Check .rustcraft/prepare.log or .rustcraft/last-launch.log for errors. Keep
 the .rustcraft directory when updating, including any pending settings recovery.
 
+## Host a dedicated server
+
+1. Prepare Horizon on **Play**. Open **Servers → Host Server** beside **Add server**.
+2. Enter a server name, port and player limit. Choose the game mode, difficulty,
+   spawn protection and access level. The server name appears in the server list.
+3. In **World & packs**, generate a world with an optional seed, terrain type,
+   structures and hardcore settings, or copy a local save or another folder
+   containing `level.dat`. Close the original world before copying it.
+4. Import trusted files or folders. Data packs go in the copy’s `world/datapacks`.
+   Horizon controls activation, including packs already in an imported world.
+   The launcher enables Horizon mods on the side specified by each manifest.
+   Other players must install matching shared mods themselves. Java mods do
+   not run in Horizon.
+5. Under **Performance**, choose **Efficiency**, **Balanced** or **Long view**.
+   Lower simulation distance to reduce tick work and view distance to reduce
+   chunk generation and network traffic. The saved chunk distance can extend
+   the view into previously generated areas. Other controls adjust entity
+   range, compression, per-player packet limits, idle timeout and pausing
+   while empty. Parallel server ticks are optional and can affect mob
+   behavior and spawn outcomes. Horizon runs natively without a JVM heap.
+6. Review the settings and the Minecraft EULA. Create the server if you agree,
+   then choose **Start**. Once it shows **Running**, use **Join** for local or
+   unauthenticated play. Exit the game to return to the server controls.
+   **Log** shows the latest output, including port conflicts and startup errors.
+   **Stop** asks the engine to save and exit. Keep RustCraft open while hosting.
+
+### Access and content
+
+- **This PC only** is the default. It listens on `127.0.0.1` and accepts the
+  local launcher without a Microsoft account session.
+- **Network · verified accounts** listens on all interfaces and checks
+  player accounts. Use a signed-in client to join. RustCraft does not provide
+  Microsoft sign-in. For network play, share the appropriate private address
+  and port with your players. RustCraft leaves firewall and router settings alone.
+- **Network · no authentication** also listens on all interfaces. Anyone who
+  can reach the port can impersonate another player. Only use this on a trusted,
+  isolated network. Never forward an unauthenticated server to the internet.
+- **Only on this PC** installs your personal packs and shader in the isolated
+  player profile used by **Join**. Other players choose their own local files.
+- RustCraft runs one server at a time. Stop it before editing settings,
+  preparing resources or updating the launcher. The folder button opens
+  `.rustcraft/servers/<id>`. Back up that entire folder while stopped.
+  RustCraft rebuilds `server.properties` from the saved profile on each start.
+  Create a new profile to change the initial world or imported content.
+  The main game's saves, client options and packs stay separate.
+
+### Whitelist
+
+The whitelist is off by default, including for older launcher profiles without
+a whitelist setting. Anyone who meets the server's network and account
+requirements can join unless banned. This does not change the default
+**This PC only** binding.
+
+To restrict access, stop the server, choose **Edit → Server → Enable whitelist**
+and save. Start the server and select **Whitelist** to add or remove a player
+by name. Check **Log** for the server's response. You can also add players
+before enabling enforcement. Horizon keeps its list in `whitelist.json` when
+you turn the switch off. Operators can join without a list entry. For network
+access, use verified accounts to prevent name impersonation.
+
+### Offer a resource pack when players join
+
+In **World & packs → Server resource pack**, choose how the server will
+offer a pack. The game downloads and applies it on joining, according to
+each player's server pack preferences. Leaving restores their usual packs.
+
+- **No pack** leaves each player's packs alone.
+- **Modrinth** lets you search for a pack and choose **Use pack**. Modrinth
+  hosts the ZIP. RustCraft saves the download URL and checksum for a stable
+  26.4 release. Change the selection to use a different version.
+- **Direct link** is for an existing ZIP or one you host yourself. Upload the
+  ZIP to a file host if needed, then paste its public HTTPS download link.
+  Test the URL in a private browser window. The ZIP should download without
+  login or another click. Players receive the URL, so keep credentials and
+  private links out of it. The in-game download limit is 250 MiB.
+  **Verify the file → Read from ZIP** calculates the optional SHA-1 on your
+  PC. Choose the same ZIP you uploaded. RustCraft never uploads it.
+
+Leave **Require this pack to join** off to let players decline. Turning it on
+prevents players who decline from joining. Stop the server before changing
+a saved profile. Select **No pack** and save to remove an existing offer.
+
 ## Build from source
 
 Every push to `main` builds both Windows architectures. Once both jobs succeed,

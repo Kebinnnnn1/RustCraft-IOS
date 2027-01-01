@@ -13,6 +13,9 @@ func TestOfflineLauncherPage(t *testing.T) {
 	if strings.Contains(page, "__SESSION_KEY__") || !strings.Contains(page, "test-key") {
 		t.Fatal("missing session key")
 	}
+	if strings.Contains(page, "__HOSTING_SCRIPT__") || !strings.Contains(page, "function hostedServers()") || !strings.Contains(page, "Enable whitelist") {
+		t.Fatal("missing hosting controls")
+	}
 	// Leave margin for UTF-16 conversion under WebView2's 2 MiB limit.
 	if len(page) > 1<<20 {
 		t.Fatal("launcher HTML exceeds the offline page budget")

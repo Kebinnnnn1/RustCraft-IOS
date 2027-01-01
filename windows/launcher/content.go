@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +17,8 @@ import (
 )
 
 type Item struct {
-	Name, Title, ID, Problem string
-	Enabled                  bool
+	Name, Title, ID, Problem, Side string
+	Enabled                        bool
 }
 
 var ids = regexp.MustCompile("^[a-z0-9_]{1,64}$")
@@ -117,11 +118,13 @@ func inspect(p, kind string) (Item, error) {
 			ID      string
 			Name    string
 			Version string
+			Side    string
 		}
 		if toml.NewDecoder(io.LimitReader(f, 32<<20)).Decode(&meta) != nil || !ids.MatchString(meta.ID) {
 			return it, errors.New("Invalid Horizon manifest")
 		}
 		it.ID = meta.ID
+		it.Side = meta.Side
 		it.Title = strings.TrimSpace(meta.Name + " " + meta.Version)
 		if kind == "shader" {
 			it.ID = "horizon:" + meta.ID
@@ -223,6 +226,10 @@ func (a *App) toggle(it Item, r Request) error {
 // Stage outside Horizon's scan directories. Reject links even in nested world
 // folders, and never merge a failed import into an existing save.
 func (a *App) copyInto(src, dest string) error {
+	return a.copyWithContext(context.Background(), src, dest)
+}
+
+func (a *App) copyWithContext(ctx context.Context, src, dest string) error {
 	if _, e := os.Lstat(dest); !os.IsNotExist(e) {
 		return errors.New("Already exists. Archive the old copy first")
 	}
@@ -238,6 +245,9 @@ func (a *App) copyInto(src, dest string) error {
 	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return e
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if strings.EqualFold(p, a.root) || strings.EqualFold(p, a.private()) || strings.EqualFold(p, tmp) {
 			return errors.New("Cannot import a containing folder")
@@ -275,6 +285,10 @@ func (a *App) copyInto(src, dest string) error {
 	return os.Rename(path, dest)
 }
 func (a *App) importOne(base, src string, r Request) error {
+	return a.importWithContext(context.Background(), base, src, r)
+}
+
+func (a *App) importWithContext(ctx context.Context, base, src string, r Request) error {
 	it, err := inspect(src, r.Kind)
 	if err != nil {
 		return err
@@ -301,7 +315,7 @@ func (a *App) importOne(base, src string, r Request) error {
 	if !simple(name) {
 		return errors.New("Invalid package file name")
 	}
-	return a.copyInto(src, join(base, name))
+	return a.copyWithContext(ctx, src, join(base, name))
 }
 func (a *App) manage(r Request) error {
 	base, e := a.location(r)
@@ -332,6 +346,15 @@ func (a *App) manage(r Request) error {
 			return err
 		}
 	} else {
+		// Switching a pack only needs its own manifest. Scanning every ZIP
+		// here turned a burst of toggles into repeated full library scans.
+		if r.Action == "toggle" {
+			it, err := inspect(p, r.Kind)
+			if err != nil {
+				return err
+			}
+			return a.toggle(it, r)
+		}
 		list, e := a.items(r)
 		if e != nil {
 			return e
@@ -341,9 +364,6 @@ func (a *App) manage(r Request) error {
 			return errors.New("Refresh the library and try again")
 		}
 		item = list[i]
-		if r.Action == "toggle" && item.Problem == "" {
-			return a.toggle(item, r)
-		}
 	}
 	if r.Action != "archive" && r.Action != "backup" {
 		return errors.New("Invalid action")

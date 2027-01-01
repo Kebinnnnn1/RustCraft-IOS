@@ -253,11 +253,31 @@ func main() {
 	var busy bool
 	var cancel context.CancelFunc
 	var jobs sync.WaitGroup
-	send := func(event any) {
-		b, _ := json.Marshal(event)
-		w.Dispatch(func() { w.Eval("window.receive(" + string(b) + ")") })
+	// Keep at most one UI callback outstanding for progress, even when a
+	// large import produces thousands of events before WebView can paint.
+	var progressMu sync.Mutex
+	var progressPending bool
+	var latest []byte
+	app.progress = func(msg string, n float64) {
+		event, err := json.Marshal(map[string]any{"progress": msg, "fraction": n})
+		if err != nil {
+			return
+		}
+		progressMu.Lock()
+		latest = event
+		pending := progressPending
+		progressPending = true
+		progressMu.Unlock()
+		if !pending {
+			w.Dispatch(func() {
+				progressMu.Lock()
+				b := latest
+				progressPending = false
+				progressMu.Unlock()
+				w.Eval("window.receive(" + string(b) + ")")
+			})
+		}
 	}
-	app.progress = func(msg string, n float64) { send(map[string]any{"progress": msg, "fraction": n}) }
 	err = w.Bind("desktop", func(token string, r Request) error {
 		if token != key {
 			return fmt.Errorf("Untrusted document")
@@ -287,7 +307,10 @@ func main() {
 			if e != nil {
 				reply["error"] = e.Error()
 			}
-			b, _ := json.Marshal(reply)
+			b, err := json.Marshal(reply)
+			if err != nil {
+				b = []byte(`{"error":"Could not encode the launcher response"}`)
+			}
 			w.Dispatch(func() {
 				if r.Action == "installUpdate" && e == nil {
 					w.Terminate()
@@ -313,4 +336,5 @@ func main() {
 	// If the launcher closes during gameplay, keep the lock until the client's
 	// settings have been restored. The game is never forcibly terminated.
 	jobs.Wait()
+	app.shutdownHost()
 }

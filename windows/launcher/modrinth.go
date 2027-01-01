@@ -50,6 +50,13 @@ func modrinth(ctx context.Context, path string, params url.Values, out any) erro
 }
 
 func (a *App) searchPacks(ctx context.Context, query string, offset int) (packPage, error) {
+	page, err := searchPackPage(ctx, query, offset)
+	if err == nil {
+		a.catalog = page
+	}
+	return page, err
+}
+func searchPackPage(ctx context.Context, query string, offset int) (packPage, error) {
 	query = strings.TrimSpace(query)
 	if len(query) > 512 || offset < 0 || offset > 10000 {
 		return packPage{}, errors.New("Invalid search or page")
@@ -77,7 +84,6 @@ func (a *App) searchPacks(ctx context.Context, query string, offset int) (packPa
 			page.Hits = append(page.Hits, p)
 		}
 	}
-	a.catalog = page
 	return page, nil
 }
 
@@ -85,7 +91,7 @@ type packFile struct {
 	Filename, URL string
 	Primary       bool
 	Size          int64
-	Hashes        struct{ SHA512 string }
+	Hashes        struct{ SHA512, SHA1 string }
 }
 
 func compatiblePack(ctx context.Context, id string) (packFile, error) {
