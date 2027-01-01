@@ -126,6 +126,7 @@ struct Preferences: View {
     var body: some View {
         NavigationStack {
             Form {
+                VoicePreferences(layout: $layout)
                 Section("Split controls") {
                     Button("Edit layout") { editingLayout = true }
                         .fullScreenCover(isPresented: $editingLayout) { LayoutEditor() }

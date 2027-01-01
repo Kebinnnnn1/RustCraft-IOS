@@ -248,3 +248,17 @@ Enable resource packs in **Options → Resource Packs** and shaders in **Options
 Device check: select two valid archives plus a wrong-category archive. Expect two installations and one named error. Verify duplicate handling, cancellation, an iCloud selection, folder import, relaunch, in-game selection and removal. Confirm single-file .hmod and startup resource import still work.
 
 [Build 23 launcher design and device test plan](LAUNCHER_PROPOSAL.md)
+
+## RustCraft Suite voice chat
+
+Import the trusted Suite .hmod under Library and reopen RustCraft. Under
+**Settings → Voice chat**, turn on **RustCraft Suite microphone** and grant
+the iOS permission. Use **Add V and Ins controls** to add touch buttons, then
+use **Edit layout** to move them. Reapprove each replacement package.
+
+Join a compatible server. Tap **Ins → Voice Chat** to see the current iOS
+input and enable **Hear players** if desired. iOS routes built-in, wired,
+USB and Bluetooth inputs. Hold **V**, allow voice for this connection, then
+release and hold **V** again to talk. Speech is relayed through the server,
+which can record it. The microphone stops on release, interruption or return
+to the launcher. If access was denied, open iOS Settings from Voice chat.

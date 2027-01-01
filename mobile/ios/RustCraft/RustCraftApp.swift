@@ -170,6 +170,7 @@ enum RustCraftApp {
         ModReport.beginLaunch()
         do { try Disk.applyModChanges() }
         catch { EngineLaunch.notice = "Could not apply pending mod changes. " + error.localizedDescription }
+        SuiteMic.shared.prepare()
         EngineLaunch.resourcesReady = Disk.hasClientResources
         if EngineLaunch.resourcesReady && EngineLaunch.begin() {
             // winit calls UIApplicationMain. No SwiftUI App or second run loop.
@@ -221,7 +222,7 @@ private final class ClientOverlay: ObservableObject {
     @Published var launcher = true {
         didSet {
             guard linked, launcher != oldValue else { return }
-            if launcher { rc_client_input(6, 0, 0, 0) }
+            if launcher { SuiteMic.shared.suspend(); rc_client_input(6, 0, 0, 0) }
         }
     }
     @Published var rotationError = false
@@ -259,13 +260,7 @@ private final class ClientOverlay: ObservableObject {
     }
 
     func activateAudio() {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
-        } catch {
-            NSLog("RustCraft audio session: %@", error.localizedDescription)
-        }
+        SuiteMic.shared.activate()
     }
 
     private func beginGame(in window: UIWindow) {
@@ -369,7 +364,12 @@ private struct ClientRoot: View {
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: RunLoop.main)) { note in
                 guard !client.launcher,
-                      let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+                if type == AVAudioSession.InterruptionType.began.rawValue {
+                    SuiteMic.shared.suspend()
+                    return
+                }
+                guard
                       type == AVAudioSession.InterruptionType.ended.rawValue,
                       let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
                       AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
@@ -386,7 +386,15 @@ private struct ClientRoot: View {
                     .allowsHitTesting(false)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: RunLoop.main)) { _ in
+                if !client.launcher { SuiteMic.shared.updateRoute() }
+            }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if !client.launcher { client.activateAudio() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            SuiteMic.shared.suspend()
             rc_client_input(3, 0, 0, 0)
         }
     }

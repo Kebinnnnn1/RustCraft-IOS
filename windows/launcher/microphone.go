@@ -52,3 +52,9 @@ func (a *App) microphonePermission() string {
 	}
 	return "0"
 }
+
+// Keep the UI honest when a mod is replaced. Launch still verifies the
+// installed bytes independently, including in an isolated hosted profile.
+func (a *App) refreshMicrophone() {
+	a.micStale = a.config.MicrophoneGrant != "" && a.microphonePermission() != "1"
+}

@@ -30,3 +30,5 @@ void rc_thermal(uint32_t level); // 0-3 thermal state, 4 disables adaptation
 void rc_device_memory(uint32_t mib);
 bool rc_mod_id(const char *path, char *output, uint32_t capacity);
 void rc_audio_stats(float *out);
+// NULL revokes access immediately. Otherwise pass the authorized system input name.
+void rc_microphone(const char *route);

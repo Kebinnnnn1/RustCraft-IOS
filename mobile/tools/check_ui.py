@@ -15,7 +15,7 @@ import tree_sitter_swift
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "ios/RustCraft"
-ABI = {"rc_hotbar_slot", "rc_game_entries", "rc_audio_stats", "rc_mod_id", "rc_split_input", "rc_world_version", "rc_protocol_version", "rc_region_chunks", "rc_packet_size",
+ABI = {"rc_microphone", "rc_hotbar_slot", "rc_game_entries", "rc_audio_stats", "rc_mod_id", "rc_split_input", "rc_world_version", "rc_protocol_version", "rc_region_chunks", "rc_packet_size",
        "rc_gesture", "rc_validate_client", "rc_run_client", "rc_client_input", "rc_unpack_resources", "rc_stage_pack", "rc_unpack_percent", "rc_set_performance", "rc_disable_profile", "rc_frame_stats", "rc_pacing_stats", "rc_thermal", "rc_device_memory"}
 
 
@@ -74,6 +74,7 @@ def check_project(client=False):
     assert len(mods) == 1 and "public.data" in mods[0]["UTTypeConformsTo"]
     assert f'UTType(importedAs: "{mods[0]["UTTypeIdentifier"]}")' in (APP / "RustCraftApp.swift").read_text()
     assert info["NSLocalNetworkUsageDescription"]
+    assert info["NSMicrophoneUsageDescription"]
     assert "UIApplicationSceneManifest" not in info, "winit owns the single UIKit window"
     assert set(info["UISupportedInterfaceOrientations"]) == {
         "UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft",

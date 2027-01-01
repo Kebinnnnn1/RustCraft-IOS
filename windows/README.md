@@ -78,7 +78,13 @@ Horizon preparation fails. Minecraft files are never bundled in the executable.
   the switch off and on again to grant access to the new copy. The voice
   feature also requires a compatible server and in-game voice settings.
   Windows must allow microphone access for desktop applications. The game
-  uses the default input device and sends speech through the server.
+  tries the default recording device first and can fall back to other available
+  inputs. In the updated Suite, press **Insert → Voice Chat** and click the
+  microphone name to cycle through Windows recording inputs (including webcam
+  microphones). The choice lasts for this game session. Select **Auto** to
+  follow the default again. A disconnected manual selection stays unavailable
+  until you switch it or reconnect it. The Suite asks again on each connection.
+  Release and hold **V** after allowing access. Speech travels through the server.
   Anyone operating that server could hear or record it.
 - **Worlds** lists saves with level.dat. Import a folder, launch a save directly,
   create a backup or archive a world. To restore, open Archive and import the

@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "mobile"))
-from port import BASE, DIGEST, PATCH, REV
+from port import BASE, DIGEST, PATCH, REV, VOICE, stage_voice
 
 LAUNCHER = ROOT / "windows" / "launcher"
 
@@ -117,27 +117,6 @@ FILES = [
 ]
 
 
-VOICE = ROOT / "windows" / "voice.rs"
-
-
-def stage_voice(tree):
-    """Add only the Windows input bridge, without changing Horizon's mod ABI."""
-    render = tree / "crates/horizon-client-render/src"
-    shutil.copyfile(VOICE, render / "rustcraft_voice.rs")
-    with (render / "lib.rs").open("a", encoding="utf8") as lib:
-        lib.write('\n#[cfg(all(windows, feature = "audio"))]\npub mod rustcraft_voice;\n')
-    service = tree / "crates/horizon-client/src/game/modding/native_config_files.rs"
-    code = service.read_text(encoding="utf8")
-    anchor = "    read_for(root, file, mod_id)"
-    if code.count(anchor) != 1:
-        raise ValueError("Horizon config service changed")
-    service.write_text(code.replace(anchor, '''    #[cfg(all(windows, feature = "audio"))]
-    if !root.bulk && mod_id == "rustcraft_suite" && file.as_str() == "rustcraft_suite/mic.frame" {
-        return Ok(horizon_client_render::rustcraft_voice::frame());
-    }
-''' + anchor), encoding="utf8")
-
-
 def prepare(archive):
     BASE.mkdir(exist_ok=True)
     patch = PATCH.read_bytes()
@@ -149,7 +128,7 @@ def prepare(archive):
         includes.append("--include=" + path)
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(BASE.resolve()))
     dest = BASE / ("windows-" + REV[:8] + "-" + hashlib.sha256(
-        patch + repr(FILES).encode() + VOICE.read_bytes() + Path(__file__).read_bytes()).hexdigest()[:12])
+        patch + repr(FILES).encode() + VOICE.read_bytes() + (ROOT / "mobile/port.py").read_bytes() + Path(__file__).read_bytes()).hexdigest()[:12])
     if not dest.exists():
         with tempfile.TemporaryDirectory(dir=BASE) as tmp:
             if archive is None:

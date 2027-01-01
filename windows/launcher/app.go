@@ -38,6 +38,7 @@ type Request struct {
 	Enabled, Folder, SkipEffects                          bool
 }
 type State struct {
+	MicrophoneStale                    bool
 	Hosted                             []Hosted
 	HostStatus                         HostStatus
 	Config                             Config
@@ -49,19 +50,20 @@ type State struct {
 	Items                              []Item
 }
 type App struct {
-	host        *hostSession
-	hostCatalog packPage
-	picks       map[string]hostPick
-	catalog     packPage
-	restart     func(string, string) error
-	gameRunning func(bool)
-	root        string
-	programs    string
-	config      Config
-	progress    func(string, float64)
-	choose      func(string, bool) ([]string, error)
-	open        func(string) error
-	setupCmd    func(*exec.Cmd)
+	micStale, micDirty bool
+	host               *hostSession
+	hostCatalog        packPage
+	picks              map[string]hostPick
+	catalog            packPage
+	restart            func(string, string) error
+	gameRunning        func(bool)
+	root               string
+	programs           string
+	config             Config
+	progress           func(string, float64)
+	choose             func(string, bool) ([]string, error)
+	open               func(string) error
+	setupCmd           func(*exec.Cmd)
 }
 
 func file(p string) bool { s, e := os.Stat(p); return e == nil && s.Mode().IsRegular() }
@@ -84,6 +86,7 @@ func (a *App) init() error {
 	} else if !os.IsNotExist(e) {
 		return e
 	}
+	a.micDirty = true
 	return a.restore()
 }
 func write(path string, data []byte) error {
@@ -144,8 +147,13 @@ func (a *App) resources() string {
 	return ""
 }
 func (a *App) state(r Request) State {
+	// Validate at most once per batch of library changes, off the UI thread.
+	if a.micDirty {
+		a.refreshMicrophone()
+		a.micDirty = false
+	}
 	p := a.resources()
-	s := State{Config: a.config, Root: a.root, Ready: p != "", Managed: p != "" && file(join(p, ".piston")), Resources: p, Client: file(a.program("horizon-client.exe")), Installed: file(clientJar(a.config.Minecraft)), Revision: revision}
+	s := State{MicrophoneStale: a.micStale, Config: a.config, Root: a.root, Ready: p != "", Managed: p != "" && file(join(p, ".piston")), Resources: p, Client: file(a.program("horizon-client.exe")), Installed: file(clientJar(a.config.Minecraft)), Revision: revision}
 	s.SkipEffects = s.Managed && file(join(p, ".no-effects"))
 	s.PrivateJDK = a.privateJDK()
 	s.SystemJDK = !s.PrivateJDK && systemJDK()
@@ -223,7 +231,11 @@ func (a *App) run(ctx context.Context, r Request) (any, error) {
 			}
 			c.MicrophoneGrant = digest
 		}
-		return nil, a.save(c)
+		err := a.save(c)
+		if err == nil {
+			a.micStale = false
+		}
+		return nil, err
 	case "tray":
 		c := a.config
 		c.MinimizeToTray = r.Enabled
@@ -265,7 +277,11 @@ func (a *App) run(ctx context.Context, r Request) (any, error) {
 		_, err := a.servers(&r)
 		return nil, err
 	case "import", "toggle", "archive", "backup":
-		return nil, a.manage(r)
+		err := a.manage(r)
+		if r.Kind == "mod" {
+			a.micDirty = true
+		}
+		return nil, err
 	case "folder":
 		return nil, a.open(a.root)
 	case "backups":
@@ -325,7 +341,9 @@ func (a *App) playWithResources(r Request, res string) (result error) {
 	a.progress("Game running. Close Horizon to resume managing your files.", -1)
 	cmd := exec.Command(a.program("horizon-client.exe"), args...)
 	cmd.Dir = a.root
-	cmd.Env = append(os.Environ(), "RUSTCRAFT_SUITE_MIC="+a.microphonePermission())
+	permission := a.microphonePermission()
+	a.micStale = a.config.MicrophoneGrant != "" && permission == "0"
+	cmd.Env = append(os.Environ(), "RUSTCRAFT_SUITE_MIC="+permission)
 	cmd.Stdout = log
 	cmd.Stderr = log
 	a.setupCmd(cmd)

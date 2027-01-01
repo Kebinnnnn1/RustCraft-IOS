@@ -197,4 +197,14 @@ func TestMicrophoneGrant(t *testing.T) {
 	if a.microphonePermission() != "0" {
 		t.Fatal("grant carried over to modified package")
 	}
+	restarted := &App{root: a.root}
+	must(t, restarted.init())
+	if !restarted.state(Request{}).MicrophoneStale {
+		t.Fatal("stale microphone grant displayed as active")
+	}
+	_, err = restarted.run(t.Context(), enable)
+	must(t, err)
+	if restarted.state(Request{}).MicrophoneStale || restarted.microphonePermission() != "1" {
+		t.Fatal("reapproval failed")
+	}
 }

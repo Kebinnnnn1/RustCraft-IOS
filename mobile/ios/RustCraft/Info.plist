@@ -27,6 +27,8 @@
         </dict>
     </array>
     <key>LSRequiresIPhoneOS</key><true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>RustCraft Suite uses your microphone for push-to-talk voice chat with nearby players through the game server.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Check, join and host Horizon games on your local network.</string>
     <key>UILaunchScreen</key><dict/>

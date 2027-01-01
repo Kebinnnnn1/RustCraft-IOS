@@ -1119,6 +1119,7 @@ pub(crate) fn return_to_launcher() {
 fn shortcut_name(code: u8) -> Option<String> {
     match code {
         1..=12 => Some(format!("key.keyboard.f{code}")),
+        13 => Some("key.keyboard.insert".into()),
         b'A'..=b'Z' | b'0'..=b'9' => Some(format!("key.keyboard.{}", char::from(code.to_ascii_lowercase()))),
         _ => None,
     }
@@ -1132,6 +1133,8 @@ pub(crate) fn hotkey(slot: usize) -> Option<winit::keyboard::KeyCode> {
 
 #[test]
 fn hotkeys_and_look_preserve_button_order() {
+    assert_eq!(shortcut_name(13).as_deref(), Some("key.keyboard.insert"));
+    assert_eq!(shortcut_name(b'V').as_deref(), Some("key.keyboard.v"));
     let v = std::ptr::null_mut();
     drain(v, true);
     submit(8, 0, 3., 0.);
@@ -1512,3 +1515,6 @@ fn warm_gpu_cap_needs_sustained_work_and_releases_after_cooling() {
     assert_eq!(thermal_scale(100), 85);
     thermal(4);
 }
+
+#[cfg(all(target_os = "ios", feature = "audio"))]
+pub use horizon_client_render::rustcraft_voice::set_route;

@@ -67,6 +67,21 @@ private func placements(_ data: Data) -> LayoutMap {
     (try? JSONDecoder().decode(LayoutMap.self, from: data)) ?? [:]
 }
 
+// Add only missing bindings, keeping the user's existing layout intact.
+func addVoiceControls(_ data: Data) -> Data? {
+    var layout = placements(data)
+    for name in ["V", "Ins"] {
+        if let slot = Pad.slots.first(where: { Pad.binding($0, layout) == name }) {
+            layout[slot, default: Placement()].hidden = false
+            layout[slot]?.toggle = false
+            continue
+        }
+        guard let slot = Pad.slots.first(where: { Pad.binding($0, layout) == "Off" }) else { return nil }
+        layout[slot] = Placement(toggle: false, shortcut: name)
+    }
+    return try? JSONEncoder().encode(layout)
+}
+
 private struct Pad {
     let size: CGSize
     let layout: LayoutMap
@@ -142,7 +157,7 @@ private struct Pad {
     static let stick: UInt32 = 0
     static let stats: UInt32 = 32768
     static let all: [UInt32] = keys + [4096] + utilities + slots + [stats, stick]
-    static let choices = ["Off"] + (1...12).map { "F" + String($0) }
+    static let choices = ["Off", "Ins"] + (1...12).map { "F" + String($0) }
         + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".map { String($0) }
 
     static func binding(_ slot: UInt32, _ layout: LayoutMap) -> String {
@@ -882,7 +897,7 @@ struct Practice: View {
                 rc_client_input(3, 0, 0, 0)
                 for (index, slot) in Pad.slots.enumerated() {
                     let key = Pad.binding(slot, layout)
-                    let code = key.count == 1 ? Int(key.utf8.first ?? 0) : (Int(key.dropFirst()) ?? 0)
+                    let code = key == "Ins" ? 13 : key.count == 1 ? Int(key.utf8.first ?? 0) : (Int(key.dropFirst()) ?? 0)
                     rc_client_input(8, UInt32(index), Double(code), smoothLook ? 1 : 0)
                 }
             }

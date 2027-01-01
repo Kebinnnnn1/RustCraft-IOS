@@ -443,7 +443,7 @@ function home(){
  ${section('Workspace',button('Library','Right',()=>go('Library'),'flat'))}
  ${rows(row('Worlds','Local worlds',s.Worlds.length+' saved',button('Manage','',()=>go('Worlds')),'world')+
  row('Servers','Multiplayer',s.Servers.length+' saved',button('Manage','',()=>go('Servers')),'server')+
- row('Servers','RustCraft Suite microphone',s.Config.MicrophoneGrant?'Permission is tied to the approved package. Re-enable after updating the mod.':'Optional · Enable for push-to-talk in RustCraft Suite.',toggle(!!s.Config.MicrophoneGrant,microphone,'RustCraft Suite microphone'))+
+ row('Servers','RustCraft Suite microphone',s.MicrophoneStale?'The approved mod changed or was disabled. Enable the trusted Suite and grant access again.':s.Config.MicrophoneGrant?'Insert → Voice Chat shows your input. Click its name to change it.':'Optional · Enable for push-to-talk in RustCraft Suite.',toggle(!!s.Config.MicrophoneGrant&&!s.MicrophoneStale,microphone,'RustCraft Suite microphone'))+
  row('Cube','Minimize to tray','Hide RustCraft while playing. Click the tray icon or reopen RustCraft to restore it.',toggle(s.Config.MinimizeToTray,Enabled=>saveSetting('tray',{Enabled}),'Minimize to tray',true)))}`
 }
 function archive(Name,Kind){dialog('Move to archive?',Name+' will move out of the game folder into the local archive. You can import it again.','','Archive',()=>run('archive',{Kind,Name,World:world}))}
@@ -530,8 +530,8 @@ function performance(){
  <p>Profiles turn off VSync while active. Dynamic resolution adjusts the 3D view and keeps the interface sharp. Actual FPS depends on your hardware and shader pack.</p>`
 }
 function microphone(){
- if(s.Config.MicrophoneGrant)return run('microphone',{Enabled:false})
- dialog('Allow microphone access?','Only grant access to a trusted RustCraft Suite package. Enable push-to-talk in the Voice menu and hold V to send audio through the game server. Only use servers you trust.','','Allow',()=>run('microphone',{Enabled:true}))
+ if(s.Config.MicrophoneGrant&&!s.MicrophoneStale)return run('microphone',{Enabled:false})
+ dialog('Allow microphone access?','Only grant access to a trusted RustCraft Suite package. Allow desktop microphone access in Windows Settings. In Voice Chat, select an input and hold V to send audio through the game server. Only use servers you trust.','','Allow',()=>run('microphone',{Enabled:true}))
 }
 function installUpdate(){
  const tag=latest.Tag

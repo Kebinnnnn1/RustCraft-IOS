@@ -382,3 +382,17 @@ pub unsafe extern "C" fn rc_game_entries(
     }
     let _ = (root, servers, context, emit);
 }
+
+/// # Safety
+/// A non-null route is a NUL-terminated UTF-8 input name valid for this call.
+#[no_mangle]
+pub unsafe extern "C" fn rc_microphone(route: *const c_char) {
+    #[cfg(all(feature = "client", target_os = "ios"))]
+    {
+        let name = if route.is_null() { None } else {
+            unsafe { CStr::from_ptr(route) }.to_str().ok()
+        };
+        horizon_game::ios_input::set_route(name);
+    }
+    let _ = route;
+}

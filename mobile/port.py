@@ -65,6 +65,34 @@ def verify_library(lib, game=False):
         raise ValueError(f"Missing ARM64 iOS objects for {missing}")
 
 
+VOICE = HERE / "voice.rs"
+
+
+def stage_voice(tree):
+    """Expose only the Suite's in-memory requests, never world or bulk files."""
+    render = tree / "crates/horizon-client-render/src"
+    shutil.copyfile(VOICE, render / "rustcraft_voice.rs")
+    lib = render / "lib.rs"
+    cfg = '#[cfg(all(any(windows, target_os = "ios"), feature = "audio"))]'
+    code = lib.read_text(encoding="utf8")
+    if "pub mod rustcraft_voice;" not in code:
+        lib.write_text(code + f"\n{cfg}\npub mod rustcraft_voice;\n", encoding="utf8")
+    service = tree / "crates/horizon-client/src/game/modding/native_config_files.rs"
+    code = service.read_text(encoding="utf8")
+    anchor = "    read_for(root, file, mod_id)"
+    if code.count(anchor) != 1:
+        raise ValueError("Horizon config service changed")
+    hook = f"""    {cfg}
+    if !root.bulk && mod_id == "rustcraft_suite"
+        && let Some(reply) = horizon_client_render::rustcraft_voice::request(file.as_str())
+    {{
+        return Ok(reply);
+    }}
+"""
+    if hook not in code:
+        service.write_text(code.replace(anchor, hook + anchor), encoding="utf8")
+
+
 def prepare():
     BASE.mkdir(exist_ok=True)
     # Keep git apply relative to the extracted engine, even inside Actions' checkout.
@@ -91,6 +119,7 @@ def prepare():
         return json.loads(path.read_text(encoding="utf-8"))["minecraft"]
     if pin(SOURCE / "research-lock.json") != pin(HERE.parent / "engine/research-lock.json"):
         raise ValueError("PC resource metadata differs")
+    stage_voice(SOURCE)
     bridge = SOURCE / "crates/rustcraft-ios"
     ios_input = SOURCE / "crates/horizon-client/src/ios_input.rs"
     if not ios_input.exists() or ios_input.read_bytes() != (HERE / "ios_input.rs").read_bytes():
