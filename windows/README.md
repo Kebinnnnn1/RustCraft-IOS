@@ -234,3 +234,16 @@ from the shared patch. It keeps the upstream desktop Cargo workspace and lockfil
   shader reloads on each GPU and driver. Test with and without GPU timestamps,
   at 60 Hz and higher refresh rates, and on battery and AC when available.
   The architecture check verifies the executable format only.
+
+## Voice troubleshooting
+
+Install the same RustCraft Suite 1.3.2 package on the server and all clients.
+Approve the new package in the launcher, then open **Ins → Voice Chat**.
+Use **Test** and speak for a few seconds. The local meter sends no audio to
+the server. Release your push-to-talk key after granting connection access,
+then hold it again to speak. Other players need **Hear players** enabled and
+must be in range. Never select a virtual input that mixes back game output.
+On Windows, allow desktop apps to use your microphone in Windows Privacy
+settings. Select the recording endpoint for your webcam, USB interface or
+wireless headset with **Change**. Windows must expose an active recording
+endpoint. If you disconnect a selected input, choose another one or Auto.

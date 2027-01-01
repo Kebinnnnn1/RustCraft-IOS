@@ -39,7 +39,7 @@ final class SuiteMic: ObservableObject {
         } else if startup == nil {
             message = "Import RustCraft Suite in Library and reopen RustCraft."
         } else if enabled {
-            message = "Use Ins → Voice Chat to see the active input. Hold V to talk."
+            message = "Use Ins → Voice Chat to test your mic. Speaker volume drops while talking. Hold V to talk."
         } else {
             message = "Grant access only to a trusted Suite. Approve it again after updates."
         }
@@ -69,18 +69,19 @@ final class SuiteMic: ObservableObject {
 
     func suspend() {
         active = false
-        rc_microphone(nil)
+        rc_microphone(nil, false)
     }
 
     func updateRoute() {
         guard active, enabled, AVAudioApplication.shared.recordPermission == .granted,
               UIApplication.shared.applicationState == .active else {
-            rc_microphone(nil)
+            rc_microphone(nil, false)
             return
         }
         // An empty name is an authorized session with no current input.
-        let input = AVAudioSession.sharedInstance().currentRoute.inputs.first
-        rc_microphone(input?.portName ?? "")
+        let route = AVAudioSession.sharedInstance().currentRoute
+        let speaker = route.outputs.contains { $0.portType == .builtInSpeaker }
+        rc_microphone(route.inputs.first?.portName ?? "", speaker)
     }
 
     func activate() {
@@ -91,6 +92,15 @@ final class SuiteMic: ObservableObject {
             do {
                 try session.setCategory(.playAndRecord, mode: .default,
                                         options: [.defaultToSpeaker, .allowBluetooth])
+                // Keep the game output in its normal mix. On supported routes
+                // iOS subtracts the speaker reference from the recorded input.
+                if #available(iOS 18.2, *), session.isEchoCancelledInputAvailable {
+                    do {
+                        try session.setPrefersEchoCancelledInput(true)
+                    } catch {
+                        NSLog("RustCraft echo cancellation unavailable: %@", error.localizedDescription)
+                    }
+                }
                 try session.setActive(true)
                 active = true
                 updateRoute()

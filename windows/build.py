@@ -128,7 +128,7 @@ def prepare(archive):
         includes.append("--include=" + path)
     env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(BASE.resolve()))
     dest = BASE / ("windows-" + REV[:8] + "-" + hashlib.sha256(
-        patch + repr(FILES).encode() + VOICE.read_bytes() + (ROOT / "mobile/port.py").read_bytes() + Path(__file__).read_bytes()).hexdigest()[:12])
+        patch + repr(FILES).encode() + VOICE.read_bytes() + (VOICE.parent / "voice_windows.rs").read_bytes() + (ROOT / "mobile/port.py").read_bytes() + Path(__file__).read_bytes()).hexdigest()[:12])
     if not dest.exists():
         with tempfile.TemporaryDirectory(dir=BASE) as tmp:
             if archive is None:
@@ -141,6 +141,32 @@ def prepare(archive):
             tree = Path(tmp) / f"horizon-{REV}"
             subprocess.run(["git", "apply", *includes, PATCH], cwd=tree, env=env, check=True)
             stage_voice(tree)
+            # WASAPI is already in the lockfile through CPAL. Expose the same
+            # bindings to the Windows input worker without updating dependencies.
+            render = tree / "crates/horizon-client-render"
+            # Isolate COM calls in a small platform crate. The renderer keeps
+            # its existing forbid(unsafe_code) boundary.
+            capture = tree / "crates/rustcraft-voice"
+            (capture / "src").mkdir(parents=True)
+            shutil.copy2(VOICE, capture / "src/lib.rs")
+            shutil.copy2(VOICE.parent / "voice_windows.rs", capture / "src")
+            bindings = 'windows = { version = "0.54", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_Devices_Properties", "Win32_UI_Shell_PropertiesSystem", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Variant"] }'
+            (capture / "Cargo.toml").write_text(
+                '[package]\nname = "rustcraft-voice"\nversion = "0.1.0"\nedition = "2024"\n'
+                '[dependencies]\n' + bindings + '\n', encoding="utf8")
+            manifest = render / "Cargo.toml"
+            section = "[target.'cfg(windows)'.dependencies]"
+            manifest.write_text(manifest.read_text(encoding="utf8").replace(
+                section, section + '\nrustcraft-voice = { path = "../rustcraft-voice" }'), encoding="utf8")
+            lib = render / "src/lib.rs"
+            lib.write_text(lib.read_text(encoding="utf8").replace(
+                'pub mod rustcraft_voice;', 'pub use rustcraft_voice;'), encoding="utf8")
+            lock = tree / "Cargo.lock"
+            entries = lock.read_text(encoding="utf8")
+            pos = entries.index(' "rustix ', entries.index('name = "horizon-client-render"'))
+            entries = entries[:pos] + ' "rustcraft-voice",\n' + entries[pos:]
+            entries += '\n[[package]]\nname = "rustcraft-voice"\nversion = "0.1.0"\ndependencies = [\n "windows 0.54.0",\n]\n'
+            lock.write_text(entries, encoding="utf8")
             tree.rename(dest)
     subprocess.run(["git", "apply", "--reverse", "--check", *includes, PATCH],
                    cwd=dest, env=env, check=True)
@@ -168,6 +194,8 @@ def main():
     target = BASE / ("target-" + arch)
     platform = "x64" if arch == "x86_64" else "arm64"
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), RUSTFLAGS="-C target-feature=+crt-static")
+    subprocess.run(["cargo", "test", "--locked", "--manifest-path", "crates/rustcraft-voice/Cargo.toml"],
+                   cwd=tree, env=env, check=True)
     subprocess.run(["cargo", "build", "--release", "--locked", "-p", "horizon-game",
                     "--bin", "horizon-client", "-p", "horizon-prepare", "--bin", "horizon-prepare"],
                    cwd=tree, env=env, check=True)

@@ -262,3 +262,15 @@ USB and Bluetooth inputs. Hold **V**, allow voice for this connection, then
 release and hold **V** again to talk. Speech is relayed through the server,
 which can record it. The microphone stops on release, interruption or return
 to the launcher. If access was denied, open iOS Settings from Voice chat.
+
+## Voice troubleshooting
+
+Install the same RustCraft Suite 1.3.2 package on the server and all clients.
+Approve the new package in the launcher, then open **Ins → Voice Chat**.
+Use **Test** and speak for a few seconds. The local meter sends no audio to
+the server. Release your push-to-talk key after granting connection access,
+then hold it again to speak. Other players need **Hear players** enabled and
+must be in range. Never select a virtual input that mixes back game output.
+On iPhone the game requests echo cancellation when iOS supports it. The
+speaker gets quieter during capture. Headphones give better isolation if the
+speaker is still audible on the receiving end.

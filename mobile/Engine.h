@@ -31,4 +31,4 @@ void rc_device_memory(uint32_t mib);
 bool rc_mod_id(const char *path, char *output, uint32_t capacity);
 void rc_audio_stats(float *out);
 // NULL revokes access immediately. Otherwise pass the authorized system input name.
-void rc_microphone(const char *route);
+void rc_microphone(const char *route, bool speaker);

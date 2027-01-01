@@ -2793,7 +2793,41 @@
  /// Size the process's pool before its first use (later calls change
 --- a/crates/horizon-client-render/src/audio.rs
 +++ b/crates/horizon-client-render/src/audio.rs
-@@ -576,7 +576,7 @@
+@@ -434,6 +434,11 @@
+                     .iter()
+                     .map(|c| seconds(c.samples.len(), c.rate))
+                     .sum();
++                // Keep voice latency bounded after a long scheduling stall.
++                if mod_id == "rustcraft_suite" && s.chunks.len() >= 6 {
++                    s.chunks.pop_front();
++                    s.played = 0.0;
++                }
+                 if waiting + added > MOD_AUDIO_SECONDS {
+                     return false;
+                 }
+@@ -443,10 +448,20 @@
+                 if added > MOD_AUDIO_SECONDS || self.mod_audio.len() >= MOD_AUDIO_SOURCES {
+                     return false;
+                 }
++                let mut chunks = std::collections::VecDeque::new();
++                if mod_id == "rustcraft_suite" {
++                    // Once per talk spurt, absorb roughly 1.5 ticks of delivery jitter.
++                    chunks.push_back(ModAudioChunk {
++                        samples: vec![0.; 1200],
++                        rate: 16000,
++                        at: None,
++                    });
++                }
++                chunks.push_back(chunk);
+                 self.mod_audio.push(ModAudioSource {
+                     mod_id: mod_id.to_owned(),
+                     source,
+-                    chunks: std::collections::VecDeque::from([chunk]),
++                    chunks,
+                     played: 0.0,
+                 });
+             }
+@@ -576,7 +591,7 @@
      bytes: usize,
      clock: u64,
  }
@@ -2802,7 +2836,7 @@
  impl SoundCache {
      fn get(&mut self, key: &str) -> Option<Samples> {
          self.clock += 1;
-@@ -815,13 +815,82 @@
+@@ -815,13 +830,82 @@
      pending: Weak<()>,
  }
 
@@ -2885,7 +2919,7 @@
      }
 
      fn cancelled(&self) -> bool {
-@@ -1106,6 +1175,17 @@
+@@ -1106,6 +1190,17 @@
      mut reservation: Option<&mut StreamPcm>,
      cancelled: impl Fn() -> bool,
  ) -> Option<(Vec<f32>, u32, u16)> {
@@ -2903,7 +2937,7 @@
      use symphonia::core::{
          audio::AudioBufferRef, codecs::DecoderOptions, formats::FormatOptions,
          io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
-@@ -1150,6 +1230,15 @@
+@@ -1150,6 +1245,15 @@
              continue;
          };
          pcm.append(&buffer, reservation.as_deref_mut(), &cancelled)?;
@@ -2919,7 +2953,7 @@
      }
      if cancelled() || pcm.samples.is_empty() {
          return None;
-@@ -1230,13 +1319,20 @@
+@@ -1230,13 +1334,20 @@
          }
      }
 
@@ -2940,7 +2974,7 @@
          if budget
              .workers
              .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-@@ -1244,6 +1340,8 @@
+@@ -1244,6 +1355,8 @@
              })
              .is_err()
          {
@@ -2949,7 +2983,7 @@
              c.state = State::Stopped;
              return None;
          }
-@@ -1403,7 +1501,7 @@
+@@ -1403,7 +1516,7 @@
              }
          }
          if sound.stream {
@@ -2958,7 +2992,7 @@
                  let (namespace, path) = sound.path();
                  let path = format!("assets/{namespace}/{path}");
                  let root = self.root.clone();
-@@ -1415,7 +1513,11 @@
+@@ -1415,7 +1528,11 @@
              return;
          }
          let key = crate::sound_events::normalize_cow(&sound.location);
@@ -2971,7 +3005,7 @@
          if let Some(samples) = cached {
              attach(&self.mixer, channel, samples, looping);
              return;
-@@ -1469,6 +1571,8 @@
+@@ -1469,6 +1586,8 @@
              looping,
          };
          if self.decoder.as_ref().unwrap().try_send(job).is_err() {
@@ -2980,7 +3014,25 @@
              self.stop(channel);
          }
      }
-@@ -2491,6 +2595,24 @@
+@@ -2419,6 +2538,8 @@
+     let rate = config.sample_rate().0;
+     let channels = config.channels() as usize;
+     let mut scratch = Vec::new();
++    #[cfg(target_os = "ios")]
++    let mut speaker_gain = 1.0;
+     let on_error = mixer.clone();
+     let error_token = token.clone();
+     let stream = device.build_output_stream(
+@@ -2431,6 +2552,8 @@
+                     .is_some_and(|active| Arc::ptr_eq(active, &token))
+             {
+                 mix(&mut m, &mut scratch, channels, rate);
++                #[cfg(target_os = "ios")]
++                crate::rustcraft_voice::duck_output(&mut scratch, channels, rate, &mut speaker_gain);
+                 // Tap the finished mix (spatialized, muffled, limited) for a
+                 // capture: a lock-free push into its ring, before conversion.
+                 m.output_frames += scratch.len().checked_div(channels).unwrap_or(0) as u64;
+@@ -2491,6 +2614,24 @@
  }
 
  impl Audio {
@@ -3005,6 +3057,41 @@
      pub fn new(root: &ResourceSource) -> Self {
          Self::with_device(root, "")
      }
+@@ -3208,6 +3349,9 @@
+     }
+     /// `SoundManager.stop()`: every sound.
+     pub fn stop_all(&mut self) {
++        if let Ok(mut m) = self.backend.mixer.lock() {
++            m.mod_audio.retain(|s| s.mod_id != "rustcraft_suite");
++        }
+         self.engine.stop_all(&mut self.backend);
+     }
+     /// `SoundManager.reload` (resource packs changed): stop every sound, then
+@@ -3359,6 +3503,24 @@
+         after: u32,
+     ) -> InstanceId {
+         self.backend.mod_pcm_next += 1;
++        // The Suite identifies the speaker in the event name. Queue adjacent
++        // frames on the same mixer source, independent of game tick timing.
++        if rate == 16_000 && channels == 1 && samples.len() == 800 && start == 0 && after == 0
++            && sound.source == mod_api::SoundSource::Voice
++            && let Some(id) = sound.identifier.strip_prefix("rustcraft_suite:speech/")
++            && id.len() == 32
++            && let Ok(speaker) = u128::from_str_radix(id, 16)
++        {
++            self.sync_volumes();
++            let source = sound.source.index();
++            if !self.engine.all_paused() && !self.engine.source_paused(source) {
++                let gain = self.engine.calculate_volume(sound.volume, source);
++                let pcm: Vec<_> = samples.iter().map(|s| s * gain).collect();
++                self.backend.push_voice("rustcraft_suite", speaker, &pcm, rate, None);
++            }
++            // Streaming packets have no individual instance to stop or fade.
++            return u64::MAX - self.backend.mod_pcm_next;
++        }
+         let location = format!("{MOD_PCM_LOCATION}{}", self.backend.mod_pcm_next);
+         self.backend.mod_pcm.insert(
+             location.clone(),
 --- a/crates/horizon-client/src/game/world/world_session.rs
 +++ b/crates/horizon-client/src/game/world/world_session.rs
 @@ -26,6 +26,10 @@
